@@ -275,6 +275,23 @@ try {
     $script:VirtCheck = @{ State = 'NotCapable'; Reason = "This VM size can't run Hyper-V."; Details = 'x' }
     $diskCheck = Get-TaskCheck ([pscustomobject]@{ Id = 'Disk' })
     Assert ($diskCheck.State -eq 'Attention' -and $diskCheck.Detail -match 'resize the Azure VM') 'The step 1 card flags a VM size that cannot run Hyper-V.'
+    $hyperVTask = [pscustomobject]@{ Id = 'HyperV' }
+    function Get-Service { param($Name, $ErrorAction) if ($script:VmmsStatus) { [pscustomobject]@{ Name = $Name; Status = $script:VmmsStatus } } }
+    function Get-WindowsFeature { param($Name, $ErrorAction) $script:FeatureCalls += $ProgressPreference; $script:Feature }
+    $progressBefore = $ProgressPreference
+    try {
+        $ProgressPreference = 'Continue'
+        $script:FeatureCalls = @(); $script:VmmsStatus = 'Running'; $script:Feature = $null
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'Done' -and $script:FeatureCalls.Count -eq 0) 'A running Hyper-V service is done without the slow feature lookup.'
+        $script:VmmsStatus = $null; $script:Feature = [pscustomobject]@{ Installed = $false; InstallState = 'Available' }
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'NotDone' -and ($script:FeatureCalls -join ',') -eq 'SilentlyContinue') 'Without Hyper-V the feature lookup runs with no progress bar.'
+        $script:Feature = [pscustomobject]@{ Installed = $true; InstallState = 'InstallPending' }
+        Assert ((Get-TaskCheck $hyperVTask).Detail -match 'Restart the host to finish installing') 'A pending Hyper-V install asks for a restart.'
+        $script:VmmsStatus = 'Stopped'; $script:Feature = [pscustomobject]@{ Installed = $true; InstallState = 'Installed' }
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'Attention') 'Installed Hyper-V with a stopped service needs attention.'
+        Assert ($ProgressPreference -eq 'Continue') 'Hiding the bar does not change the console''s own progress setting.'
+    }
+    finally { Remove-Item function:Get-Service, function:Get-WindowsFeature; $ProgressPreference = $progressBefore }
     $consoleAst = Read-Ast (Join-Path $root 'ALFHostConsole.ps1')
     $windowXaml = $consoleAst.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('<Window ') }, $true).Value
     $hostWindow = [Windows.Markup.XamlReader]::Parse($windowXaml)

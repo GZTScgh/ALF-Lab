@@ -424,14 +424,13 @@ function Get-TaskCheck($Task) {
             return @{ State = "NotDone"; Detail = "" }
         }
         "HyperV" {
-            $f = Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue
+            $svc = Get-Service vmms -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq "Running") { return @{ State = "Done"; Detail = "Installed and running" } }
+            #Get-WindowsFeature reads the whole feature list (slow) and draws a "Collecting data..." bar in the PowerShell window
+            $f = & { $ProgressPreference = 'SilentlyContinue'; Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue }
             if (-not $f) { return @{ State = "Attention"; Detail = "Couldn't read the installed Windows features" } }
             if ("$($f.InstallState)" -eq "InstallPending") { return @{ State = "Attention"; Detail = "Restart the host to finish installing" } }
-            if ($f.Installed) {
-                $svc = Get-Service vmms -ErrorAction SilentlyContinue
-                if ($svc -and $svc.Status -eq "Running") { return @{ State = "Done"; Detail = "Installed and running" } }
-                return @{ State = "Attention"; Detail = "Installed - restart the host to finish" }
-            }
+            if ($f.Installed) { return @{ State = "Attention"; Detail = "Installed - restart the host to finish" } }
             return @{ State = "NotDone"; Detail = "" }
         }
         "Switches" {

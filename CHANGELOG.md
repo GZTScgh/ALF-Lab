@@ -5,6 +5,7 @@ in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
 ## 2.1.2
 - Host Console: the line under the title now shows a **Hyper-V capable** badge between the free space and the scripts folder, so you can see straight away whether this SuperHost can run the lab. Green **Yes** means the VM size offers nested virtualization (or Hyper-V is already installed); red **No** means the Azure VM size can't run Hyper-V and must be resized before building anything; amber **Unknown** means the settings couldn't be read (for example virtualization-based security is running). Hover over the badge for the reason. **Refresh status** runs the check again.
+- Host Console: opening the console and **Refresh status** no longer flash a blue "Collecting data..." progress bar in the PowerShell window behind it. The step 2 (Hyper-V) status now checks the Hyper-V service first and skips the slow Windows feature lookup once Hyper-V is running, so the console opens faster on a built SuperHost. Before Hyper-V is running the lookup still happens, without the bar.
 - Bundled cluster identifier 2102; retain same-role v2.1.1 progress and node overrides.
 
 ## 2.1.1
