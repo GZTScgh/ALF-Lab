@@ -1,4 +1,4 @@
-# ALF Lab Builder v2.1.1
+# ALF Lab Builder v2.1.2
 
 A guided, script-based way to build a **nested Azure Local lab inside a single Azure VM**:
 a domain controller, an admin station and an Azure Local cluster (2 nodes by default, up to 16), all running as
@@ -26,7 +26,7 @@ as a training exercise.
 
 The local development folder contains `ALF-Lab-Build-Guide-v1.0.24.docx`, covering the lab platform,
 cluster deployment, challenges and troubleshooting. The guide is not included in this repository
-pending privacy review. A matching 2.1.1 guide remains pending.
+pending privacy review. A matching 2.1.2 guide remains pending.
 
 ## What you get
 
@@ -67,7 +67,7 @@ Azure VM (super-host, Hyper-V)
    `LabValues.json`, generated `Rollout` files and console progress are ignored by Git; keep them local.
 2. **Open the Planning Console:** double-click `Launch-ALFLabBuilder.cmd`.
 3. **Choose your Cluster identifier** at the top of the Planning Console, then click **Apply identifier**.
-   Saved plans retain their chosen identifier when upgrading; version changes do not rename the lab. If a plan has no identifier, the release-derived default is `2101` for 2.1.1. Choose exactly four digits meaningful to you; leading zeros such as `0042` are kept.
+   Saved plans retain their chosen identifier when upgrading; version changes do not rename the lab. If a plan has no identifier, the release-derived default is `2102` for 2.1.2. Choose exactly four digits meaningful to you; leading zeros such as `0042` are kept.
    **Apply identifier** updates all eleven numbered lab names and refreshes the commands; typing alone does not apply a change.
    Fill in at least your **Tenant ID** and **Subscription ID** (group 1, "Getting started"). Key vault and storage account names must still be globally unique across Azure; a four-digit identifier alone does not guarantee availability.
    In group 4, **Azure Local image release** picks the ISO the host downloads (2601 to 2611 as YYMM, default 2608). Script 01, script 10 and the Host Console download `https://aka.ms/hcireleaseimage/<release>` into `C:\ISO` and keep Microsoft's file name (for example `AzureLocal24H2.26100.32230.LCM.12.2609.0.3009.x64.en-us.iso`; `AzureLocal-<release>.iso` only if the name can't be read); an ISO already in `C:\ISO` for the same release is reused. 2611 may not be published yet; if its download fails, choose 2610 or download the ISO from the Azure portal. To roll forward without a different ISO, fill in the optional **Target solution version** (for example `12.2610.1004.50`); it is passed to Arc registration (script 14). Leave it blank to pick from a list on each node. Plans saved by older versions gain both rows with these defaults.
@@ -121,7 +121,7 @@ Start with **SuperHost RAM** (default/minimum **96 GB**) and **SuperHost availab
 | Planned admin station (ContosoADM1) | 2 | 4 GB |
 | Each Azure Local node | 12 | 36 GB |
 
-All allocations can increase when the host can accommodate them. All nodes share one sizing choice. **Number of Azure Local nodes** (2 to 16, default 2, just above the node rows) sets how many nodes the Planning Console budgets, so SuperHost RAM and vCPUs are planned at the start: node RAM and vCPUs count once per node, and the live summary starts with the count. At the default sizes, 3 nodes need 114 GB guest RAM, so at least **130 GB** SuperHost RAM with the 16 GB reserve; the default 96 GB host shows INVALID LAB SIZING. Names after NodeName2 continue the numbering (for example `AzL2101Node3`), and **Check values** requires the node IP range to hold one address per planned node. Host Console step 9 starts with the planned count and can still change it; script 10 re-checks the budget for the number of nodes chosen there and stops before creating VMs if they don't fit. The live summary shows guest RAM, allocatable RAM after reserve, RAM left for the host and combined guest CPUs. The defaults use **78 GB guest RAM**, leave **18 GB** for the host and assign **28 shared guest vCPUs** on **20 host vCPUs**. CPU overcommit warns rather than blocking; a single guest cannot exceed the host CPU count. Guest RAM plus reserve exceeding host RAM is an error and blocks host-command copying and rollout. Saving an unfinished plan is still allowed.
+All allocations can increase when the host can accommodate them. All nodes share one sizing choice. **Number of Azure Local nodes** (2 to 16, default 2, just above the node rows) sets how many nodes the Planning Console budgets, so SuperHost RAM and vCPUs are planned at the start: node RAM and vCPUs count once per node, and the live summary starts with the count. At the default sizes, 3 nodes need 114 GB guest RAM, so at least **130 GB** SuperHost RAM with the 16 GB reserve; the default 96 GB host shows INVALID LAB SIZING. Names after NodeName2 continue the numbering (for example `AzL2102Node3`), and **Check values** requires the node IP range to hold one address per planned node. Host Console step 9 starts with the planned count and can still change it; script 10 re-checks the budget for the number of nodes chosen there and stops before creating VMs if they don't fit. The live summary shows guest RAM, allocatable RAM after reserve, RAM left for the host and combined guest CPUs. The defaults use **78 GB guest RAM**, leave **18 GB** for the host and assign **28 shared guest vCPUs** on **20 host vCPUs**. CPU overcommit warns rather than blocking; a single guest cannot exceed the host CPU count. Guest RAM plus reserve exceeding host RAM is an error and blocks host-command copying and rollout. Saving an unfinished plan is still allowed.
 
 **SuperHost RAM is a planning declaration, not an Azure memory setting.** For the default D48als_v7, RAM must remain 96 GB; to use more RAM, select a matching larger SKU and enter its memory. Refreshed metadata checks other known SKUs. Unknown SKU RAM produces a warning; the declared RAM is used for budgeting until verified. Changing available vCPUs does not change a SKU's memory.
 
@@ -216,6 +216,7 @@ Role-specific state (`ALFGuestConsole-<Role>-State.json`) and execution receipts
 
 `Launch-ALFHostConsole.cmd` opens a window on the host VM that runs the host-side steps for you.
 It asks for administrator rights and expects to run from `C:\ISO`, with the rolled-out scripts.
+The line under the title shows the host's name, processors, memory and free space, then a **Hyper-V capable** badge before the scripts folder: green **Yes**, red **No** when this Azure VM size can't run Hyper-V (resize the VM before building anything), or amber **Unknown** when the check can't tell. Hover over it for the reason; **Refresh status** checks again.
 
 | Step | What it runs |
 |---|---|
@@ -286,4 +287,4 @@ without typing it. Leave it empty and script 12 asks for it on each node instead
 
 ## Version
 
-**2.1.1** - see `CHANGELOG.md`. The version is shown at the top of the Lab Builder window, in `VERSION.txt`, in the zip file name and in the header of every script (`# Version: ALF Lab Builder x.y.z`), so a single file copied in on its own can be identified. **Roll out scripts** warns about any script from a different version. It goes up with every change.
+**2.1.2** - see `CHANGELOG.md`. The version is shown at the top of the Lab Builder window, in `VERSION.txt`, in the zip file name and in the header of every script (`# Version: ALF Lab Builder x.y.z`), so a single file copied in on its own can be identified. **Roll out scripts** warns about any script from a different version. It goes up with every change.

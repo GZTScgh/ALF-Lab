@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.1   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.1.1"
+$ALFVersion = "2.1.2"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -129,7 +129,13 @@ $Tasks = @(
         </Border>
         <TextBlock Name="txtProgress" FontSize="16" Foreground="#444444" Margin="16,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
-      <TextBlock Name="txtHost" Foreground="Gray" Margin="0,2,0,0"/>
+      <WrapPanel Name="panelHost" Margin="0,2,0,0">
+        <TextBlock Name="txtHost" Foreground="Gray" VerticalAlignment="Center"/>
+        <Border Name="badgeHyperV" Background="#605E5C" CornerRadius="4" Padding="8,1" Margin="12,0,12,0" VerticalAlignment="Center">
+          <TextBlock Name="txtHyperV" Foreground="White" FontWeight="SemiBold" Text="Hyper-V capable: checking"/>
+        </Border>
+        <TextBlock Name="txtScripts" Foreground="Gray" VerticalAlignment="Center"/>
+      </WrapPanel>
       <Border Name="bannerWarn" Background="#FFF4CE" BorderBrush="#E0B000" BorderThickness="1" CornerRadius="4"
               Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
         <TextBlock Name="txtWarn" TextWrapping="Wrap"/>
@@ -499,8 +505,28 @@ function Update-AllStatus {
     $d   = Get-Volume -DriveLetter $DataDrive -ErrorAction SilentlyContinue
     $free = "C: {0:N0} GB free" -f ($c.SizeRemaining / 1GB)
     if ($d) { $free += ("   {0}: {1:N0} GB free" -f $DataDrive, ($d.SizeRemaining / 1GB)) }
-    $ui.txtHost.Text = "$env:COMPUTERNAME   |   $($cs.NumberOfLogicalProcessors) logical processors   |   $([math]::Round($cs.TotalPhysicalMemory / 1GB)) GB memory   |   $free   |   Scripts: $Here"
+    $ui.txtHost.Text = "$env:COMPUTERNAME   |   $($cs.NumberOfLogicalProcessors) logical processors   |   $([math]::Round($cs.TotalPhysicalMemory / 1GB)) GB memory   |   $free   |"
+    $ui.txtScripts.Text = "|   Scripts: $Here"
+    Update-HyperVBadge
     $window.Cursor = $null
+}
+
+#Host line badge from the start-up Hyper-V check: green Yes, red No (resize the Azure VM), amber when it can't tell
+function Update-HyperVBadge {
+    if (-not $ui.badgeHyperV) { return }
+    $check = $script:VirtCheck
+    if (-not $check) { $check = @{ State = "Unknown"; Reason = "Couldn't run the Hyper-V check."; Details = "" } }
+    switch ($check.State) {
+        "Capable"    { $answer = "Yes";     $color = $Colors.Done }
+        "NotCapable" { $answer = "No";      $color = $Colors.Failed }
+        default      { $answer = "Unknown"; $color = $Colors.Attention }
+    }
+    $ui.txtHyperV.Text = "Hyper-V capable: $answer"
+    $ui.badgeHyperV.Background = $color
+    $tip = "$($check.Reason) $($check.Details)".Trim()
+    if ($check.State -eq "NotCapable") { $tip += "`nResize the Azure VM to a size that supports nested virtualization (Planning Console > Refresh Azure sizes lists them)." }
+    elseif ($check.State -ne "Capable") { $tip += "`nStep 1 checks again; if Hyper-V doesn't install or start, resize the Azure VM." }
+    $ui.badgeHyperV.ToolTip = $tip
 }
 
 #Enables the Run buttons when nothing is running (downloads can run alongside scripts)
@@ -944,7 +970,10 @@ function Test-ConsoleSetup {
 
 
 #========== BUTTONS AND TIMER ==========
-$ui.btnRefresh.Add_Click({ Update-AllStatus; Write-Log "Status refreshed." })
+$ui.btnRefresh.Add_Click({
+    $script:VirtCheck = try { Test-ALFHyperVCapable } catch { $null }
+    Update-AllStatus; Write-Log "Status refreshed."
+})
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe "`"$Here`"" })
 $ui.btnHyperV.Add_Click({
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) { Start-Process virtmgmt.msc } else { Write-Log "Hyper-V Manager isn't installed yet - that's step 4." }

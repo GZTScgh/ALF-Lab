@@ -275,6 +275,30 @@ try {
     $script:VirtCheck = @{ State = 'NotCapable'; Reason = "This VM size can't run Hyper-V."; Details = 'x' }
     $diskCheck = Get-TaskCheck ([pscustomobject]@{ Id = 'Disk' })
     Assert ($diskCheck.State -eq 'Attention' -and $diskCheck.Detail -match 'resize the Azure VM') 'The step 1 card flags a VM size that cannot run Hyper-V.'
+    $consoleAst = Read-Ast (Join-Path $root 'ALFHostConsole.ps1')
+    $windowXaml = $consoleAst.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('<Window ') }, $true).Value
+    $hostWindow = [Windows.Markup.XamlReader]::Parse($windowXaml)
+    $hostLine = @($hostWindow.FindName('panelHost').Children | ForEach-Object Name)
+    Assert (($hostLine -join '|') -eq 'txtHost|badgeHyperV|txtScripts') 'The Hyper-V badge sits on the host line before the scripts folder.'
+    foreach ($name in 'badgeHyperV', 'txtHyperV') { $ui[$name] = $hostWindow.FindName($name) }
+    foreach ($name in '$Brush', '$Colors') {
+        $code = $consoleAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq $name } | Select-Object -First 1
+        . ([scriptblock]::Create($code.Extent.Text))
+    }
+    $badge = {
+        param($State)
+        $script:VirtCheck = if ($State) { @{ State = $State; Reason = "Reason $State."; Details = 'CPU details' } } else { $null }
+        Update-HyperVBadge
+        @{ Text = $ui.txtHyperV.Text; Color = $ui.badgeHyperV.Background.ToString(); Tip = [string]$ui.badgeHyperV.ToolTip }
+    }
+    $shown = & $badge 'NotCapable'
+    Assert ($shown.Text -eq 'Hyper-V capable: No' -and $shown.Color -eq '#FFA4262C' -and $shown.Tip -match 'Reason NotCapable\. CPU details' -and $shown.Tip -match 'Resize the Azure VM') 'A VM that cannot run Hyper-V shows a red No badge with the resize advice.'
+    $shown = & $badge 'Capable'
+    Assert ($shown.Text -eq 'Hyper-V capable: Yes' -and $shown.Color -eq '#FF107C10' -and $shown.Tip -eq 'Reason Capable. CPU details') 'A capable VM shows a green Yes badge.'
+    $shown = & $badge 'Unknown'
+    Assert ($shown.Text -eq 'Hyper-V capable: Unknown' -and $shown.Color -eq '#FF8A6100' -and $shown.Tip -match 'Step 1 checks again') 'An unclear check shows an amber Unknown badge.'
+    $shown = & $badge $null
+    Assert ($shown.Text -eq 'Hyper-V capable: Unknown' -and $shown.Color -eq '#FF8A6100' -and $shown.Tip -match "Couldn't run the Hyper-V check") 'A failed check shows Unknown, not Yes.'
     $script:VirtCheck = $null
     Assert (-not @(Get-ChildItem -LiteralPath $fixtureRoot -Filter '*.tmp').Count) 'No settings temporary files may remain.'
     Write-Output "PASS: $script:Passed focused node-selection checks; real WPF controls, no provisioning."

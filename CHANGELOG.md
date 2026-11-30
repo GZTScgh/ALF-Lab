@@ -3,6 +3,10 @@
 The version goes up with every change. It's shown at the top of the Lab Builder window,
 in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
+## 2.1.2
+- Host Console: the line under the title now shows a **Hyper-V capable** badge between the free space and the scripts folder, so you can see straight away whether this SuperHost can run the lab. Green **Yes** means the VM size offers nested virtualization (or Hyper-V is already installed); red **No** means the Azure VM size can't run Hyper-V and must be resized before building anything; amber **Unknown** means the settings couldn't be read (for example virtualization-based security is running). Hover over the badge for the reason. **Refresh status** runs the check again.
+- Bundled cluster identifier 2102; retain same-role v2.1.1 progress and node overrides.
+
 ## 2.1.1
 - Planning Console: new **Number of Azure Local nodes** row (2 to 16, default 2) just above the node rows, so SuperHost RAM and vCPUs are budgeted for the planned nodes at the start. The live summary starts with the count (for example *3 nodes: ...*); at the default sizes, 3 or more nodes show INVALID LAB SIZING on the default 96 GB host, and the message points to this row or Host Console step 9. Plans from 2.1.0 and older gain the row (value 2) before the node vCPUs.
 - **Check values** requires the node IP range to hold one address per planned node.
