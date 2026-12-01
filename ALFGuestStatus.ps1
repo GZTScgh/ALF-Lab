@@ -65,6 +65,15 @@ function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
     return $version
 }
 
+#Target solution version drop-downs (Planning Console and Node Console); the boxes stay editable for other versions.
+#Supported releases copied from Microsoft Learn "Azure Local release information" - add newer ones at the top.
+function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
+    $choices = @('', '12.2611.1004.9', '12.2610.1004.55', '12.2610.1004.50', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
+    $Selected = $Selected.Trim()
+    if ($Selected -and $Selected -notin $choices) { $choices += $Selected }
+    return $choices
+}
+
 function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '') {
     $config = Get-ALFGuestScriptConfig $Folder '14.Node-ArcRegister.ps1' @('Tenant', 'Subscription', 'RG', 'Region', 'TargetSolutionVersion')
     $override = ConvertTo-ALFGuestTargetVersion $TargetSolutionVersionOverride

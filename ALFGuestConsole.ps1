@@ -86,6 +86,7 @@ function Apply-GuestTargetVersion {
     try {
         $script:NodeTargetVersion = ConvertTo-ALFGuestTargetVersion $ui.txtTargetVersion.Text
         Save-GuestState
+        if ($script:NodeTargetVersion -and -not $ui.txtTargetVersion.Items.Contains($script:NodeTargetVersion)) { $ui.txtTargetVersion.Items.Add($script:NodeTargetVersion) | Out-Null }
         $ui.txtTargetVersion.Text = $script:NodeTargetVersion
         Write-GuestLog 'Target version saved on this node for the next Arc run. Blank uses the delivered script default; no registration or update was started.'
     }
@@ -379,15 +380,18 @@ $NodeDetailsXaml = @'
       <Grid Margin="0,6,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <TextBlock Text="Target version (next Arc run):" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0"/>
-        <TextBox Name="txtTargetVersion" Grid.Column="1" FontFamily="Consolas" FontSize="13" Height="26" MaxLength="64">
-          <TextBox.ToolTip>
-            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  50   = revision; a re-release gets a higher number&#x0a;Examples: 12.2610.1004.50  12.2604.1003.1006  12.2602.1002.501&#x0a;Newer release: copy its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank = the version planned in the Planning Console, or a list to pick from if none was planned."/>
-          </TextBox.ToolTip>
-        </TextBox>
+        <ComboBox Name="txtTargetVersion" Grid.Column="1" FontFamily="Consolas" FontSize="13" Height="26" IsEditable="True" IsTextSearchEnabled="True">
+          <ComboBox.ToolTip>
+            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  50   = revision; a re-release gets a higher number&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.50&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank = the version planned in the Planning Console, or a list to pick from if none was planned."/>
+          </ComboBox.ToolTip>
+          <ComboBox.ItemTemplate><DataTemplate><TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="{Binding}"/><Style.Triggers>
+            <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - planned version, or pick when Arc runs)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
+          </Style.Triggers></Style></TextBlock.Style></TextBlock></DataTemplate></ComboBox.ItemTemplate>
+        </ComboBox>
         <Button Name="btnApplyTargetVersion" Grid.Column="2" Content="Apply" Width="65" Height="26" Margin="6,0,0,0"/>
       </Grid>
       <TextBlock Name="txtTargetVersionHelp" FontSize="12" Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"
-                 Text="Format 12.YYMM.Build.Revision, e.g. 12.2610.1004.50 or 12.2602.1002.501 (2610 = Oct 2026). For a newer release, copy the full version from Microsoft Learn 'Azure Local release information'. Blank = the planned version, or pick from a list."/>
+                 Text="Pick from the list or type 12.YYMM.Build.Revision, e.g. 12.2610.1004.50 (2610 = Oct 2026). For a newer release, copy the full version from Microsoft Learn 'Azure Local release information'. Blank = the planned version, or pick from a list."/>
     </StackPanel>
   </Border>
   <Border Grid.Column="1" BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="6,0,0,0">
@@ -456,8 +460,10 @@ foreach ($task in $Tasks) {
 if ($Role -eq 'Node') {
     $details = [Windows.Markup.XamlReader]::Parse($NodeDetailsXaml)
     foreach ($name in 'txtArcValues','txtTimeStatus','txtTargetVersion','btnApplyTargetVersion') { $ui[$name] = $details.FindName($name) }
+    foreach ($choice in Get-ALFTargetSolutionVersionChoices $script:NodeTargetVersion) { $ui.txtTargetVersion.Items.Add($choice) | Out-Null }
     $ui.txtTargetVersion.Text = $script:NodeTargetVersion
-    $ui.txtTargetVersion.Add_TextChanged({ Update-GuestTargetVersionEditor })
+    $ui.txtTargetVersion.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [Windows.Controls.TextChangedEventHandler]{ Update-GuestTargetVersionEditor })
+    $ui.txtTargetVersion.Add_SelectionChanged({ $window.Dispatcher.BeginInvoke([action]{ Update-GuestTargetVersionEditor }) | Out-Null })
     $ui.btnApplyTargetVersion.Add_Click({ Apply-GuestTargetVersion })
     $ui.panelTasks.Children.Add($details) | Out-Null
 }

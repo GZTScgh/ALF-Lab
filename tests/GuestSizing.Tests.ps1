@@ -158,11 +158,15 @@ foreach ($name in 'Get-ALFImagePlanRows', 'Initialize-ALFImagePlan') {
 }
 $imageRows = @(Get-ALFImagePlanRows)
 $oldImageText = 'The host downloads https://aka.ms/hcireleaseimage/<release> to C:\ISO\AzureLocal-<release>.iso; an ISO already in C:\ISO for the same release is used as is.'
+$oldTargetText = 'OPTIONAL. ... 50 is the revision. Other published examples: 12.2604.1003.1006 and 12.2602.1002.501. For a newer release, copy the full version ...'
 $imagePlan = [pscustomobject]@{ Values = @(
     [pscustomobject]@{ Key = 'AzureLocalImageRelease'; Value = '2609'; Description = $oldImageText },
-    $imageRows[1]
+    [pscustomobject]@{ Key = 'TargetSolutionVersion'; Value = '12.2609.1003.7'; Description = $oldTargetText; Hint = 'Blank (pick on the node), or four numbers' }
 ) }
 Initialize-ALFImagePlan $imagePlan
 $imageRow = $imagePlan.Values | Where-Object Key -eq 'AzureLocalImageRelease'
 Assert ($imageRow.Description -eq $imageRows[0].Description -and $imageRow.Value -eq '2609' -and $imagePlan.Values.Count -eq 2) 'Plans from 2.1.0 get the keep-Microsoft''s-name ISO help text and keep their release.'
+$targetRow = $imagePlan.Values | Where-Object Key -eq 'TargetSolutionVersion'
+Assert ($targetRow.Description -eq $imageRows[1].Description -and $targetRow.Hint -eq $imageRows[1].Hint -and $targetRow.Value -eq '12.2609.1003.7') 'Older plans get the drop-down help text without the out-of-support examples and keep their version.'
+Assert ($imageRows[1].Description -notmatch '\b12\.260[0-4]\.' -and $ast.Extent.Text.Contains('Name="cmbTargetVersion"') -and $ast.Extent.Text.Contains('Get-ALFTargetSolutionVersionChoices $o.Value')) 'The Planning Console offers the shared version list for the target solution version.'
 Write-Output "PASS: $script:Passed guest-sizing checks; no provisioning."

@@ -73,7 +73,10 @@ $targetBox = $details.FindName('txtTargetVersion')
 Assert ($targetBox.Parent.Children[0].Text -match '^Target version \(next Arc run\)') 'Name the node override as the target version for the next Arc run.'
 foreach ($help in $ui.txtTargetVersionHelp.Text, $targetBox.ToolTip.Text) {
     Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.50\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
+    Assert ($help -notmatch '\b12\.260[0-4]\.' -and $help -match 'list') 'Point to the version list instead of out-of-support examples.'
 }
+Assert ($targetBox -is [Windows.Controls.ComboBox] -and $targetBox.IsEditable) 'Target version is a drop-down that still accepts a typed version.'
+Assert ($source.Contains('Get-ALFTargetSolutionVersionChoices $script:NodeTargetVersion') -and $source.Contains('TextBoxBase]::TextChangedEvent')) 'Fill the drop-down from the shared version list and react to typed text.'
 $refresh = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Refresh-GuestNodeDetails' }, $true)[0]
 . ([scriptblock]::Create($refresh.Extent.Text))
 $script:DetailLogs = [Collections.Generic.List[string]]::new()
@@ -136,6 +139,7 @@ try {
     Apply-GuestTargetVersion
     $saved = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
     Assert ($saved.TargetSolutionVersionOverride -eq '12.2602.1002.10' -and $saved.Steps.Arc.ResultPath -eq 'receipt') 'Save a trimmed node-only override alongside, not instead of, execution progress.'
+    Assert ($ui.txtTargetVersion.Items.Contains('12.2602.1002.10') -and $ui.txtTargetVersion.Text -eq '12.2602.1002.10') 'An applied version missing from the list is added to the drop-down.'
     $script:NodeTargetVersion = ConvertTo-ALFGuestTargetVersion $saved.TargetSolutionVersionOverride
     $ui.txtTargetVersion.Text = ''
     Apply-GuestTargetVersion

@@ -26,6 +26,7 @@ param(
 $ALFVersion = "2.1.2"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
+. (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
 $script:HostSkus = @()
 $script:HostSkuContext = ''
 
@@ -204,6 +205,7 @@ public class LabValue : INotifyPropertyChanged {
                       <DataTrigger Binding="{Binding Key}" Value="HostVMSize"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="AzureLocalImageRelease"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="NodeCount"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                      <DataTrigger Binding="{Binding Key}" Value="TargetSolutionVersion"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                     </Style.Triggers></Style></TextBlock.Style>
                   </TextBlock>
                   <ComboBox Name="cmbNodeCount" ItemsSource="{Binding Choices}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="True"
@@ -217,6 +219,15 @@ public class LabValue : INotifyPropertyChanged {
                     <ComboBox.Style><Style TargetType="ComboBox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
                       <DataTrigger Binding="{Binding Key}" Value="AzureLocalImageRelease"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
                     </Style.Triggers></Style></ComboBox.Style>
+                  </ComboBox>
+                  <ComboBox Name="cmbTargetVersion" ItemsSource="{Binding Choices}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="True"
+                            ToolTip="Supported Azure Local versions (Major.YYMM.Build.Revision), newest first. Blank = pick from a list on each node. Pick from the list or type a newer one copied from Microsoft Learn 'Azure Local release information'.">
+                    <ComboBox.Style><Style TargetType="ComboBox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
+                      <DataTrigger Binding="{Binding Key}" Value="TargetSolutionVersion"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                    </Style.Triggers></Style></ComboBox.Style>
+                    <ComboBox.ItemTemplate><DataTemplate><TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="{Binding}"/><Style.Triggers>
+                      <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - pick on each node)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
+                    </Style.Triggers></Style></TextBlock.Style></TextBlock></DataTemplate></ComboBox.ItemTemplate>
                   </ComboBox>
                   <DockPanel>
                     <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
@@ -429,9 +440,9 @@ function Get-ALFImagePlanRows {
     }
     [pscustomobject]@{
         Key = 'TargetSolutionVersion'; Group = '4. Azure Local cluster'; Label = 'Target solution version (optional)'; Value = ''
-        Description = 'OPTIONAL. The Azure Local solution version the nodes are brought to when they register with Azure Arc (script 14), so you can plan to roll forward to a newer release without downloading a different ISO. Format Major.YYMM.Build.Revision: in 12.2610.1004.50, 12 is the major line (OS 26100 / 24H2), 2610 is the October 2026 release train, 1004 is the build family and 50 is the revision. Other published examples: 12.2604.1003.1006 and 12.2602.1002.501. For a newer release, copy the full version from the Microsoft Learn page Azure Local release information - do not guess the build or revision. Leave it blank to pick from a list on each node when script 14 runs. The Node Console box Target version (next Arc run) overrides it on one node.'
+        Description = 'OPTIONAL. The Azure Local solution version the nodes are brought to when they register with Azure Arc (script 14), so you can plan to roll forward to a newer release without downloading a different ISO. Pick a supported version from the drop-down list (newest first) or type one. Format Major.YYMM.Build.Revision: in 12.2610.1004.50, 12 is the major line (OS 26100 / 24H2), 2610 is the October 2026 release train, 1004 is the build family and 50 is the revision. For a release newer than the list, copy the full version from the Microsoft Learn page Azure Local release information - do not guess the build or revision. Leave it blank to pick from a list on each node when script 14 runs. The Node Console box Target version (next Arc run) overrides it on one node.'
         Example = '12.2610.1004.50'; Pattern = '^[0-9]+(\.[0-9]+){3}$'
-        Hint = 'Blank (pick on the node), or four numbers like 12.2610.1004.50 (Major.YYMM.Build.Revision)'
+        Hint = 'Pick from the list (blank = pick on the node), or type four numbers like 12.2610.1004.50 (Major.YYMM.Build.Revision)'
         UsedIn = '14.Node-ArcRegister.ps1'
         DifferentFrom = ''; Type = 'optional'; Command = ''; Private = $false
     }
@@ -442,6 +453,13 @@ function Initialize-ALFImagePlan($Plan) {
     $release = @($Plan.Values | Where-Object Key -eq 'AzureLocalImageRelease') | Select-Object -First 1
     if ($release -and [string]$release.Description -like '*\AzureLocal-<release>.iso; an ISO*') {
         $release.Description = (Get-ALFImagePlanRows | Where-Object Key -eq 'AzureLocalImageRelease').Description
+    }
+    #Plans saved before the version drop-down cite unsupported example versions - refresh that help text
+    $target = @($Plan.Values | Where-Object Key -eq 'TargetSolutionVersion') | Select-Object -First 1
+    if ($target -and [string]$target.Description -like '*Other published examples: 12.2604.1003.1006*') {
+        $current = Get-ALFImagePlanRows | Where-Object Key -eq 'TargetSolutionVersion'
+        $target.Description = $current.Description
+        $target.Hint = $current.Hint
     }
     #Plans from 2.0.23 and older have no image-release or target-version rows - add them after the cluster name
     $missing = @(Get-ALFImagePlanRows | Where-Object { $key = $_.Key; -not ($Plan.Values | Where-Object Key -eq $key) })
@@ -546,6 +564,9 @@ function Load-Values {
         }
         elseif ($o.Key -eq 'NodeCount') {
             foreach ($choice in 2..16) { $o.Choices.Add([string]$choice) }
+        }
+        elseif ($o.Key -eq 'TargetSolutionVersion') {
+            foreach ($choice in Get-ALFTargetSolutionVersionChoices $o.Value) { $o.Choices.Add($choice) }
         }
         $o.IdentifierTemplate = $v.IdentifierTemplate
         if (-not $o.IdentifierTemplate -and $IdentifierTemplates.Contains($o.Key)) {
@@ -1076,7 +1097,7 @@ $window.AddHandler([System.Windows.Controls.Primitives.Selector]::SelectionChang
     if ($e.OriginalSource -is [System.Windows.Controls.ComboBox] -and $e.OriginalSource.Name -eq 'cmbHostSize') {
         $window.Dispatcher.BeginInvoke([action]{ Update-HostSizingStatus | Out-Null; Update-LabSizingStatus | Out-Null; Update-Commands; Update-Details }) | Out-Null
     }
-    elseif ($e.OriginalSource -is [System.Windows.Controls.ComboBox] -and $e.OriginalSource.Name -in 'cmbImageRelease', 'cmbNodeCount') {
+    elseif ($e.OriginalSource -is [System.Windows.Controls.ComboBox] -and $e.OriginalSource.Name -in 'cmbImageRelease', 'cmbNodeCount', 'cmbTargetVersion') {
         $window.Dispatcher.BeginInvoke([action]{ Test-Values -Quiet | Out-Null; Update-Details }) | Out-Null
     }
 })

@@ -47,6 +47,16 @@ try {
     foreach ($invalid in '12.2602', '12.2602.1002.x', '12.2602.1002.10"; Get-Date') {
         Assert-Throws { ConvertTo-ALFGuestTargetVersion $invalid } 'Reject malformed or executable target text before saving or constructing launch arguments.'
     }
+    $choices = @(Get-ALFTargetSolutionVersionChoices)
+    $known = @($choices | Select-Object -Skip 1)
+    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.9' -and $known -contains '12.2610.1004.50') 'Version list starts with blank (pick on the node) then the newest supported release.'
+    foreach ($choice in $known) {
+        Assert ($choice -match '^[0-9]+(\.[0-9]+){3}$' -and (ConvertTo-ALFGuestTargetVersion $choice) -eq $choice -and [int]$choice.Split('.')[1] -ge 2605) "Listed version $choice is valid and still supported."
+    }
+    Assert (@($choices | Select-Object -Unique).Count -eq $choices.Count) 'Version list has no duplicates.'
+    $custom = @(Get-ALFTargetSolutionVersionChoices ' 12.2612.1005.1 ')
+    Assert ($custom.Count -eq $choices.Count + 1 -and $custom[-1] -eq '12.2612.1005.1') 'A saved version missing from the list is appended once, trimmed.'
+    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.50').Count -eq $choices.Count) 'A listed version is not duplicated.'
     Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2602.1002.10"').Replace('"LabRG"', '"UpdatedRG"'))
     $values = Get-ALFGuestArcSettingsText $folder
     Assert ($values.Contains('12.2602.1002.10') -and $values.Contains('UpdatedRG') -and -not $values.Contains('Resource group:  LabRG')) 'Reread pinned versions and edited delivered inputs instead of caching planning values.'
