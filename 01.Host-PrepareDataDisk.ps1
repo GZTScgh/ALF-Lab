@@ -1,11 +1,12 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.1   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 01.Host-PrepareDataDisk.ps1
 # Prepares the lab host:
-#   1. Creates C:\ISO and F:\VMs
-#   2. Brings the 1 TB data disk online as F:
-#   3. Gets the two install images into C:\ISO (downloads them if missing)
-#      (with -DiskOnly it stops after step 2 - the Host Console downloads the images itself)
+#   1. Checks this VM can run Hyper-V (nested virtualization) - stops unless you type YES
+#   2. Creates C:\ISO and F:\VMs
+#   3. Brings the 1 TB data disk online as F:
+#   4. Gets the two install images into C:\ISO (downloads them if missing)
+#      (with -DiskOnly it stops after step 3 - the Host Console downloads the images itself)
 #        - Windows Server 2025 evaluation VHDX  (for the domain controller)
 #        - Azure Local ISO                      (for the cluster nodes)
 #
@@ -26,7 +27,7 @@
 #        the files come straight from Microsoft's network.
 ##############################################################
 
-#-DiskOnly: time zone, data disk and folders only. The Host Console runs it this way and
+#-DiskOnly: time zone, Hyper-V check, data disk and folders only. The Host Console runs it this way and
 #           downloads the two images itself, with a progress bar.
 param([switch]$DiskOnly)
 
@@ -54,8 +55,9 @@ $ServerVhdPage = "https://www.microsoft.com/en-us/evalcenter/download-windows-se
 #       The portal route (Azure portal -> Azure Local -> Get started -> Download software)
 #       gives the same image. If $AzureLocalIsoUrl is ever blank, the script falls back to
 #       opening that portal page and waiting for you to download it in the browser.
-#       An ISO already in C:\ISO with Microsoft's full name for the same release
-#       (...LCM.12.<release>.x.y...iso) is used as is - it is not downloaded again.
+#       The download keeps Microsoft's file name (...LCM.12.<release>.x.y...iso); an ISO
+#       already in C:\ISO with that name for the same release is used as is - it is not
+#       downloaded again. $AzureLocalIso is only used if Microsoft's name can't be read.
 $AzureLocalImageRelease = "{{AzureLocalImageRelease}}"   #set in the Lab Builder (2601-2611)
 $AzureLocalIso    = "C:\ISO\AzureLocal-{{AzureLocalImageRelease}}.iso"
 $AzureLocalIsoUrl = "https://aka.ms/hcireleaseimage/{{AzureLocalImageRelease}}"
@@ -128,8 +130,10 @@ function Get-LabFile {
 }
 
 #========== HELPER: wait for a browser download, then move it to C:\ISO ==========
+#A file whose name matches every -KeepNameLike pattern keeps its own name in the destination folder.
+#Returns the final path.
 function Wait-ForBrowserDownload {
-    param([string]$Page, [string]$Pattern, [string]$Destination, [string]$Name, [double]$MinSizeGB)
+    param([string]$Page, [string]$Pattern, [string]$Destination, [string]$Name, [double]$MinSizeGB, [string[]]$KeepNameLike)
 
     $Downloads = Join-Path $env:USERPROFILE "Downloads"
     Write-Host "    Opening $Name download page in the browser..." -ForegroundColor Cyan
@@ -144,9 +148,13 @@ function Wait-ForBrowserDownload {
     $SizeGB = [math]::Round($File.Length / 1GB, 1)
     if ($SizeGB -lt $MinSizeGB) { throw "$($File.Name) is only $SizeGB GB - is the download still running?" }
 
+    if ($KeepNameLike -and -not ($KeepNameLike | Where-Object { $File.Name -notlike $_ })) {
+        $Destination = Join-Path (Split-Path $Destination) $File.Name
+    }
     Write-Host "    Moving $($File.Name) to $Destination" -ForegroundColor Cyan
-    Move-Item -Path $File.FullName -Destination $Destination -Force
+    Move-Item -LiteralPath $File.FullName -Destination $Destination -Force
     Write-Host "    Ready: $Destination ($SizeGB GB)" -ForegroundColor Green
+    return $Destination
 }
 
 
@@ -157,6 +165,12 @@ Write-Host "  Host resources" -ForegroundColor Cyan
 $cs = Get-CimInstance Win32_ComputerSystem
 Write-Host "    Logical processors: $($cs.NumberOfLogicalProcessors)"
 Write-Host "    Memory            : $([math]::Round($cs.TotalPhysicalMemory/1GB)) GB"
+
+#No sense building anything if this VM size can't run Hyper-V
+#LEARN: Azure turns nested virtualization on for supported sizes - you can't switch it on inside the VM.
+. (Join-Path $PSScriptRoot 'ALFNodeSettings.ps1')
+Write-Host "  Check this VM can run Hyper-V" -ForegroundColor Cyan
+Assert-ALFHyperVCapable 'step 1'
 
 #Create C:\ISO first (holds the scripts and the two images)
 Write-Host "  Create C:\ISO" -ForegroundColor Cyan
@@ -212,7 +226,7 @@ elseif ($ServerVhdUrl -match '^https://') {
 }
 else {
     Write-Host "    No download link set in `$ServerVhdUrl - using the browser instead" -ForegroundColor Yellow
-    Wait-ForBrowserDownload -Page $ServerVhdPage -Pattern "*.vhdx" -Destination $ServerVhd `
+    $ServerVhd = Wait-ForBrowserDownload -Page $ServerVhdPage -Pattern "*.vhdx" -Destination $ServerVhd `
         -Name "Windows Server 2025 evaluation VHDX (English, 'VHD download 64-bit edition')" -MinSizeGB 5
 }
 
@@ -229,7 +243,6 @@ catch { throw "$ServerVhd is not a valid virtual disk - delete it and run this s
 
 
 #========== IMAGE 2: AZURE LOCAL ISO ==========
-. (Join-Path $PSScriptRoot 'ALFNodeSettings.ps1')
 Test-ALFAzureLocalImageRelease $AzureLocalImageRelease
 $AzureLocalIso = Resolve-ALFAzureLocalIso $AzureLocalIso $AzureLocalImageRelease
 Write-Host "  Image 2: Azure Local ISO (release $AzureLocalImageRelease)" -ForegroundColor Cyan
@@ -237,12 +250,14 @@ if (Test-Path $AzureLocalIso -PathType Leaf) {
     Write-Host "    Found: $AzureLocalIso ($([math]::Round((Get-Item $AzureLocalIso).Length/1GB,1)) GB) - skipping download" -ForegroundColor Yellow
 }
 elseif ($AzureLocalIsoUrl -match '^https://') {
+    $AzureLocalIso = Get-ALFAzureLocalIsoPath $AzureLocalIso $AzureLocalIsoUrl $AzureLocalImageRelease
+    Write-Host "    Saving as $(Split-Path $AzureLocalIso -Leaf)" -ForegroundColor Cyan
     Get-LabFile -Url $AzureLocalIsoUrl -Destination $AzureLocalIso -Name "Azure Local $AzureLocalImageRelease ISO" -MinSizeGB 3
 }
 else {
     Write-Host "    Sign in to the Azure portal -> Azure Local -> Get started -> Download software" -ForegroundColor Yellow
-    Wait-ForBrowserDownload -Page $AzureLocalPage -Pattern "*.iso" -Destination $AzureLocalIso `
-        -Name "Azure Local ISO" -MinSizeGB 3
+    $AzureLocalIso = Wait-ForBrowserDownload -Page $AzureLocalPage -Pattern "*.iso" -Destination $AzureLocalIso `
+        -Name "Azure Local ISO" -MinSizeGB 3 -KeepNameLike 'AzureLocal*.iso', "*.LCM.12.$AzureLocalImageRelease.*"
 }
 
 #Confirm the ISO opens

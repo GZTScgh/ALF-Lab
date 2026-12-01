@@ -76,7 +76,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -84,13 +84,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.1' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.2' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.1' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.2' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.1' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.2' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'
@@ -242,6 +242,22 @@ try {
     Assert ((Get-ALFGuestTaskCheck $arcTask Node $folder).State -eq 'Attention') 'A different Azure target is not done.'
     $script:Agent.subscriptionId=$replacements['{{SubscriptionId}}']; $script:AgentThrows=$true
     Assert ((Get-ALFGuestTaskCheck $arcTask Node $folder).Detail -match 'Status check failed') 'Malformed agent output is explicitly reported.'
+
+    $forestPath = Join-Path $root '07dc.DC-CreateForest.ps1'
+    $forestAst = [Management.Automation.Language.Parser]::ParseFile($forestPath, [ref]$null, [ref]$null)
+    Assert (@($forestAst.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Read-Host' }, $true)).Count -eq 0) '07dc creates the forest without prompting for a DSRM password.'
+    $genFn = $forestAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-ALFRandomPassword' }, $true)[0]
+    . ([scriptblock]::Create($genFn.Extent.Text))
+    $toPlain = { param($s) (New-Object Net.NetworkCredential('', $s)).Password }
+    $dsrm = New-ALFRandomPassword
+    Assert ($dsrm -is [Security.SecureString] -and $dsrm.Length -eq 32) 'The DSRM password is a 32-character SecureString.'
+    Assert ((& $toPlain $dsrm) -cne (& $toPlain (New-ALFRandomPassword))) 'Each DSRM password is random.'
+    $complex = $true
+    foreach ($i in 1..200) {
+        $p = & $toPlain (New-ALFRandomPassword 4)
+        if ($p.Length -ne 4 -or $p -cnotmatch '[A-Z]' -or $p -cnotmatch '[a-z]' -or $p -notmatch '[0-9]' -or $p -notmatch '[^A-Za-z0-9]') { $complex = $false }
+    }
+    Assert $complex 'Even a 4-character password has an upper, lower, digit and symbol, so it meets Windows complexity rules.'
     Write-Output "PASS: $script:Passed detected-status/state cases; no guest settings changed."
 }
 finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $folder -Recurse -Force }

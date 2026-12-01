@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.1   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -18,13 +18,14 @@
 #     If BITS can't download, the console switches to a direct download.
 #   - The image names and links come from 01.Host-PrepareDataDisk.ps1 - change them there.
 #     The Azure Local release (2601-2611) is chosen in the Planning Console. An ISO already in
-#     C:\ISO with Microsoft's full name for that release counts as downloaded.
+#     C:\ISO with Microsoft's full name for that release counts as downloaded, and a new
+#     download keeps that name (AzureLocal-<release>.iso only if the name can't be read).
 #
 # LEARN: BITS (Background Intelligent Transfer Service) is Windows' built-in download engine.
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.1.1"
+$ALFVersion = "2.1.2"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -80,13 +81,13 @@ $StateFile = Join-Path $Here "ALFHostConsole-State.json"
 $Tasks = @(
     [pscustomobject]@{ Id = "Disk";     Kind = "Script";   Script = "01.Host-PrepareDataDisk.ps1"; Args = "-DiskOnly"; Needs = @()
         Title = "Prepare the data disk"
-        Text  = "Attempts the optional time-zone change (any unavailable ID falls back to Eastern Standard Time), brings the 1 TB data disk online as F: and creates C:\ISO and F:\VMs. Time-zone failures warn and do not stop disk preparation." }
+        Text  = "Attempts the optional time-zone change (any unavailable ID falls back to Eastern Standard Time), then checks this VM can run Hyper-V (nested virtualization) - if this VM size can't, it stops unless you type YES. Then brings the 1 TB data disk online as F: and creates C:\ISO and F:\VMs. Time-zone failures warn and do not stop disk preparation." }
     [pscustomobject]@{ Id = "ServerVhd"; Kind = "Download"; Script = ""; Args = ""; Needs = @()
         Title = "Download the Windows Server 2025 evaluation VHDX"
         Text  = "The disk image for the domain controller and the admin station. Saved to C:\ISO." }
     [pscustomobject]@{ Id = "AzureLocalIso"; Kind = "Download"; Script = ""; Args = ""; Needs = @()
         Title = "Download the Azure Local ISO"
-        Text  = "The install image for the Azure Local nodes - release {{AzureLocalImageRelease}}, chosen in the Planning Console. Saved to C:\ISO. An ISO already there for the same release is used as is." }
+        Text  = "The install image for the Azure Local nodes - release {{AzureLocalImageRelease}}, chosen in the Planning Console. Saved to C:\ISO with Microsoft's file name. An ISO already there for the same release is used as is." }
     [pscustomobject]@{ Id = "HyperV";   Kind = "Script";   Script = "02.Host-InstallHyperV.ps1"; Args = ""; Needs = @()
         Title = "Install Hyper-V"
         Text  = "Installs the Hyper-V role and tools. The host restarts at the end (the script asks first) - start the console again after you sign back in." }
@@ -128,7 +129,13 @@ $Tasks = @(
         </Border>
         <TextBlock Name="txtProgress" FontSize="16" Foreground="#444444" Margin="16,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
-      <TextBlock Name="txtHost" Foreground="Gray" Margin="0,2,0,0"/>
+      <WrapPanel Name="panelHost" Margin="0,2,0,0">
+        <TextBlock Name="txtHost" Foreground="Gray" VerticalAlignment="Center"/>
+        <Border Name="badgeHyperV" Background="#605E5C" CornerRadius="4" Padding="8,1" Margin="12,0,12,0" VerticalAlignment="Center">
+          <TextBlock Name="txtHyperV" Foreground="White" FontWeight="SemiBold" Text="Hyper-V capable: checking"/>
+        </Border>
+        <TextBlock Name="txtScripts" Foreground="Gray" VerticalAlignment="Center"/>
+      </WrapPanel>
       <Border Name="bannerWarn" Background="#FFF4CE" BorderBrush="#E0B000" BorderThickness="1" CornerRadius="4"
               Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
         <TextBlock Name="txtWarn" TextWrapping="Wrap"/>
@@ -260,6 +267,20 @@ function Get-ImageInfo([string]$Id) {
     return $info
 }
 
+#The file name shown on a download card - a new Azure Local ISO keeps Microsoft's name, known once the download starts
+function Get-ImageLabel($img) {
+    if (-not $img.Dest) { if ($img.Problem) { return "(release not set - see the Planning Console)" }; return "(name not found in $ImageScript)" }
+    if ($img.Type -eq "ISO" -and -not (Test-Path -LiteralPath $img.Dest -PathType Leaf)) { return "(Microsoft's file name for release $($img.Release))" }
+    return Split-Path $img.Dest -Leaf
+}
+
+#Where to save an image the user downloads in the browser
+function Get-ImageSaveHint($img) {
+    if (-not $img.Dest) { return "" }
+    if ($img.Type -eq "ISO") { return "Save it in $(Split-Path $img.Dest) and keep Microsoft's file name (it contains .LCM.12.$($img.Release).)" }
+    return "Save the file as $($img.Dest)"
+}
+
 #How many node addresses the planned range holds; mirrors step 10 (script 11), which counts up the last octet.
 #$null when the range is not filled in, so the check is left to step 10.
 function Get-NodeIPCapacity {
@@ -377,6 +398,9 @@ function Get-TaskCheck($Task) {
     $hyperV = [bool](Get-Command Get-VM -ErrorAction SilentlyContinue)
     switch ($Task.Id) {
         "Disk" {
+            if ($script:VirtCheck -and $script:VirtCheck.State -eq "NotCapable") {
+                return @{ State = "Attention"; Detail = "This VM size can't run Hyper-V - resize the Azure VM" }
+            }
             $vol = Get-Volume -DriveLetter $DataDrive -ErrorAction SilentlyContinue
             if ($vol -and (Test-Path "${DataDrive}:\VMs") -and (Test-Path "C:\ISO")) {
                 return @{ State = "Done"; Detail = ("{0}: {1:N0} GB free" -f $DataDrive, ($vol.SizeRemaining / 1GB)) }
@@ -391,18 +415,22 @@ function Get-TaskCheck($Task) {
             if (Test-Path -LiteralPath $img.Dest -PathType Leaf) {
                 return @{ State = "Done"; Detail = ("{0:N1} GB in {1}" -f ((Get-Item -LiteralPath $img.Dest).Length / 1GB), (Split-Path $img.Dest)) }
             }
-            if (Test-Path -LiteralPath "$($img.Dest).download") { return @{ State = "Attention"; Detail = "Unfinished download - start it again" } }
+            $partial = Test-Path -LiteralPath "$($img.Dest).download"
+            if (-not $partial -and $img.Type -eq "ISO") {
+                $partial = [bool](Get-ChildItem -LiteralPath (Split-Path $img.Dest) -Filter 'AzureLocal*.iso.download' -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like "*.LCM.12.$($img.Release).*" })
+            }
+            if ($partial) { return @{ State = "Attention"; Detail = "Unfinished download - start it again" } }
             return @{ State = "NotDone"; Detail = "" }
         }
         "HyperV" {
-            $f = Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue
+            $svc = Get-Service vmms -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq "Running") { return @{ State = "Done"; Detail = "Installed and running" } }
+            #Get-WindowsFeature reads the whole feature list (slow) and draws a "Collecting data..." bar in the PowerShell window
+            $f = & { $ProgressPreference = 'SilentlyContinue'; Get-WindowsFeature -Name Hyper-V -ErrorAction SilentlyContinue }
             if (-not $f) { return @{ State = "Attention"; Detail = "Couldn't read the installed Windows features" } }
             if ("$($f.InstallState)" -eq "InstallPending") { return @{ State = "Attention"; Detail = "Restart the host to finish installing" } }
-            if ($f.Installed) {
-                $svc = Get-Service vmms -ErrorAction SilentlyContinue
-                if ($svc -and $svc.Status -eq "Running") { return @{ State = "Done"; Detail = "Installed and running" } }
-                return @{ State = "Attention"; Detail = "Installed - restart the host to finish" }
-            }
+            if ($f.Installed) { return @{ State = "Attention"; Detail = "Installed - restart the host to finish" } }
             return @{ State = "NotDone"; Detail = "" }
         }
         "Switches" {
@@ -455,6 +483,7 @@ function Update-AllStatus {
     foreach ($t in $Tasks) {
         if ($script:Downloads.ContainsKey($t.Id)) { continue }                          #shown by the progress bar
         if ($script:Running -and $script:Running.Task.Id -eq $t.Id) { continue }       #shown as Running
+        if ($t.Kind -eq "Download") { $script:Rows[$t.Id].script.Text = Get-ImageLabel (Get-ImageInfo $t.Id) }
         $check = Get-TaskCheck $t
         $last  = $script:RunState[$t.Id]
         if ($t.Id -in 'Nodes', 'Prepare' -and (@($last.NodeNames) -join '|') -cne ($NodeNames -join '|')) { $last = $null }
@@ -475,8 +504,28 @@ function Update-AllStatus {
     $d   = Get-Volume -DriveLetter $DataDrive -ErrorAction SilentlyContinue
     $free = "C: {0:N0} GB free" -f ($c.SizeRemaining / 1GB)
     if ($d) { $free += ("   {0}: {1:N0} GB free" -f $DataDrive, ($d.SizeRemaining / 1GB)) }
-    $ui.txtHost.Text = "$env:COMPUTERNAME   |   $($cs.NumberOfLogicalProcessors) logical processors   |   $([math]::Round($cs.TotalPhysicalMemory / 1GB)) GB memory   |   $free   |   Scripts: $Here"
+    $ui.txtHost.Text = "$env:COMPUTERNAME   |   $($cs.NumberOfLogicalProcessors) logical processors   |   $([math]::Round($cs.TotalPhysicalMemory / 1GB)) GB memory   |   $free   |"
+    $ui.txtScripts.Text = "|   Scripts: $Here"
+    Update-HyperVBadge
     $window.Cursor = $null
+}
+
+#Host line badge from the start-up Hyper-V check: green Yes, red No (resize the Azure VM), amber when it can't tell
+function Update-HyperVBadge {
+    if (-not $ui.badgeHyperV) { return }
+    $check = $script:VirtCheck
+    if (-not $check) { $check = @{ State = "Unknown"; Reason = "Couldn't run the Hyper-V check."; Details = "" } }
+    switch ($check.State) {
+        "Capable"    { $answer = "Yes";     $color = $Colors.Done }
+        "NotCapable" { $answer = "No";      $color = $Colors.Failed }
+        default      { $answer = "Unknown"; $color = $Colors.Attention }
+    }
+    $ui.txtHyperV.Text = "Hyper-V capable: $answer"
+    $ui.badgeHyperV.Background = $color
+    $tip = "$($check.Reason) $($check.Details)".Trim()
+    if ($check.State -eq "NotCapable") { $tip += "`nResize the Azure VM to a size that supports nested virtualization (Planning Console > Refresh Azure sizes lists them)." }
+    elseif ($check.State -ne "Capable") { $tip += "`nStep 1 checks again; if Hyper-V doesn't install or start, resize the Azure VM." }
+    $ui.badgeHyperV.ToolTip = $tip
 }
 
 #Enables the Run buttons when nothing is running (downloads can run alongside scripts)
@@ -569,7 +618,7 @@ function Start-ImageDownload($Task) {
     if ($img.Problem) { Write-Log $img.Problem; return }
     if (-not $img.Dest) { Write-Log "No image name found in $ImageScript - is it in $Here?"; return }
     if ($img.Url -notmatch '^https://') {
-        Write-Log "No download link set in $ImageScript for the $($img.Name) - opening the download page instead. Save the file as $($img.Dest)"
+        Write-Log "No download link set in $ImageScript for the $($img.Name) - opening the download page instead. $(Get-ImageSaveHint $img)"
         if ($img.Page) { Start-Process $img.Page }
         return
     }
@@ -577,6 +626,11 @@ function Start-ImageDownload($Task) {
         $answer = [System.Windows.MessageBox]::Show("$($img.Dest) is already there.`n`nDelete it and download it again?", "2. ALF Lab Builder - Host Console", "YesNo", "Question")
         if ($answer -ne "Yes") { return }
         Remove-Item -LiteralPath $img.Dest -Force
+    }
+    if ($img.Type -eq "ISO") {
+        Remove-Item -LiteralPath "$($img.Dest).download" -Force -ErrorAction SilentlyContinue   #unfinished download under the old name
+        $img.Dest = Get-ALFAzureLocalIsoPath $img.Dest $img.Url $img.Release
+        $script:Rows[$Task.Id].script.Text = Split-Path $img.Dest -Leaf
     }
     $folder = Split-Path $img.Dest
     New-Item -Path $folder -ItemType Directory -Force | Out-Null
@@ -791,7 +845,12 @@ function Resume-ExistingDownloads {
         $img = Get-ImageInfo $t.Id
         $job = Get-BitsTransfer -ErrorAction SilentlyContinue | Where-Object DisplayName -eq "ALF: $($img.Name)" | Select-Object -First 1
         if (-not $job -or -not $img.Dest) { continue }
-        $script:Downloads[$t.Id] = @{ Id = $t.Id; Name = $img.Name; Type = $img.Type; Url = $img.Url; Dest = $img.Dest; Temp = "$($img.Dest).download"
+        #The job's own file is used, so a download keeps the name it was started with
+        $temp = "$(@($job.FileList)[0].LocalName)"
+        if ($temp -notlike '*.download') { $temp = "$($img.Dest).download" }
+        $dest = $temp.Substring(0, $temp.Length - '.download'.Length)
+        $script:Rows[$t.Id].script.Text = Split-Path $dest -Leaf
+        $script:Downloads[$t.Id] = @{ Id = $t.Id; Name = $img.Name; Type = $img.Type; Url = $img.Url; Dest = $dest; Temp = $temp
                                       MinGB = $img.MinGB; Mode = "BITS"; JobId = $job.JobId; LastBytes = [int64]0; LastTime = $null; Speed = 0.0
                                       Started = $job.CreationTime; TransientSince = $null }
         Show-DownloadUI $t.Id $true
@@ -838,7 +897,7 @@ foreach ($t in $Tasks) {
     }
     else {
         $img = Get-ImageInfo $t.Id
-        $row.script.Text   = if ($img.Dest) { Split-Path $img.Dest -Leaf } elseif ($img.Problem) { "(release not set - see the Planning Console)" } else { "(name not found in $ImageScript)" }
+        $row.script.Text   = Get-ImageLabel $img
         $row.extra.Content = "Open page"
     }
     $row.run.Tag = $t.Id
@@ -866,7 +925,7 @@ function Invoke-ExtraButton([string]$Id) {
     if ($t.Kind -eq "Download") {
         $img = Get-ImageInfo $Id
         if ($img.Problem) { Write-Log $img.Problem }
-        elseif ($img.Page) { Start-Process $img.Page; Write-Log "Opened the $($img.Name) download page. A file you download yourself goes in C:\ISO as $(Split-Path $img.Dest -Leaf)" }
+        elseif ($img.Page) { Start-Process $img.Page; Write-Log "Opened the $($img.Name) download page. $(Get-ImageSaveHint $img)" }
     }
     else {
         $path = Join-Path $Here $t.Script
@@ -895,6 +954,12 @@ function Test-ConsoleSetup {
         else { $warn += "$($t.Script) has no version stamp - it may be from an older release." }
         if ($text -match '\{\{[A-Za-z0-9_]+\}\}') { $warn += "$($t.Script) still has {{...}} placeholders - roll it out with the Planning Console." }
     }
+    if ($script:VirtCheck) {
+        if ($script:VirtCheck.State -eq "NotCapable") {
+            $warn += "$($script:VirtCheck.Reason) Resize the Azure VM to a size that supports nested virtualization (Planning Console > Refresh Azure sizes lists them) before building the lab. ($($script:VirtCheck.Details))"
+        }
+        else { Write-Log "Hyper-V check: $($script:VirtCheck.Reason) $($script:VirtCheck.Details)" }
+    }
     foreach ($w in $warn) { Write-Log "WARNING: $w" }
     if ($warn.Count) {
         $ui.txtWarn.Text = ($warn -join "`n")
@@ -904,7 +969,10 @@ function Test-ConsoleSetup {
 
 
 #========== BUTTONS AND TIMER ==========
-$ui.btnRefresh.Add_Click({ Update-AllStatus; Write-Log "Status refreshed." })
+$ui.btnRefresh.Add_Click({
+    $script:VirtCheck = try { Test-ALFHyperVCapable } catch { $null }
+    Update-AllStatus; Write-Log "Status refreshed."
+})
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe "`"$Here`"" })
 $ui.btnHyperV.Add_Click({
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) { Start-Process virtmgmt.msc } else { Write-Log "Hyper-V Manager isn't installed yet - that's step 4." }
@@ -942,6 +1010,7 @@ if ($window.Width  -gt $work.Width)  { $window.Width  = $work.Width }
 if ($window.Height -gt $work.Height) { $window.Height = $work.Height }
 
 Write-Log "2. ALF Lab Builder - Host Console $ALFVersion on $env:COMPUTERNAME - scripts in $Here"
+$script:VirtCheck = try { Test-ALFHyperVCapable } catch { $null }
 Test-ConsoleSetup
 Resume-ExistingDownloads
 Update-AllStatus

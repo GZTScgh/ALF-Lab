@@ -234,6 +234,89 @@ try {
     Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Updated console files must invalidate old delivery receipts.'
     Set-Content -LiteralPath $deliveryReceiptPath -Value '{broken'
     Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Corrupt receipts must fail closed.'
+    $isoName = 'AzureLocal24H2.26100.32230.LCM.12.2609.0.3009.x64.en-us.iso'
+    $bing = 'https://www.bing.com/?ref=aka&shorturl=hcireleaseimage%2F2609'
+    Assert ((Get-ALFAzureLocalIsoFileName $bing "attachment; filename=$isoName; filename*=UTF-8''$isoName" '2609') -eq $isoName) 'Read the ISO name from Content-Disposition.'
+    Assert ((Get-ALFAzureLocalIsoFileName '' "attachment; filename*=UTF-8''$isoName" '2609') -eq $isoName) 'Read the encoded Content-Disposition name.'
+    Assert ((Get-ALFAzureLocalIsoFileName "https://software-static.download.prss.microsoft.com/dbazure/x/$isoName" '' '2609') -eq $isoName) 'Read the ISO name from the final link.'
+    Assert ($null -eq (Get-ALFAzureLocalIsoFileName $bing '' '2609')) 'An unpublished release page is not an ISO name.'
+    Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' "attachment; filename=$isoName" '2610')) 'Another release ISO name is not used.'
+    Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' 'attachment; filename="..\AzureLocal.LCM.12.2609.0.iso"' '2609')) 'A name with a path is rejected.'
+    Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' 'attachment; filename=AzureLocal.LCM.12.2609.0.zip' '2609')) 'Only ISO names are used.'
+    Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' "attachment; filename=$isoName" '{{AzureLocalImageRelease}}')) 'A placeholder release gives no name.'
+    $defaultIso = Join-Path $fixtureRoot 'AzureLocal-2609.iso'
+    Assert ((Get-ALFAzureLocalIsoPath $defaultIso 'http://aka.ms/hcireleaseimage/2609' '2609') -eq $defaultIso) 'Only https links are looked up.'
+    Assert ((Get-ALFAzureLocalIsoPath $defaultIso 'https://127.0.0.1:1/iso' '2609' 2) -eq $defaultIso) 'An unreachable link keeps the fallback name.'
+    $ImageScript = '01.Host-PrepareDataDisk.ps1'
+    Set-Content -LiteralPath (Join-Path $fixtureRoot $ImageScript) -Value "`$AzureLocalImageRelease = `"2609`"`r`n`$AzureLocalIso = `"$defaultIso`""
+    $isoTask = [pscustomobject]@{ Id = 'AzureLocalIso' }
+    Assert ((Get-ImageLabel (Get-ImageInfo 'AzureLocalIso')) -eq "(Microsoft's file name for release 2609)") 'A new ISO card shows that Microsoft names the file.'
+    Assert ((Get-ImageSaveHint (Get-ImageInfo 'AzureLocalIso')) -like "*$fixtureRoot*keep Microsoft's file name*.LCM.12.2609.*") 'A browser download keeps Microsoft''s name.'
+    Assert ((Get-ImageSaveHint @{ Type = 'VHDX'; Dest = 'C:\ISO\Server.vhdx' }) -eq 'Save the file as C:\ISO\Server.vhdx') 'The VHDX keeps its planned name.'
+    Assert ((Get-ImageSaveHint @{ Type = 'ISO'; Dest = $null }) -eq '') 'A missing image name gives no save hint.'
+    $msIso = Join-Path $fixtureRoot $isoName
+    Set-Content -LiteralPath "$msIso.download" -Value 'partial'
+    Assert ((Get-TaskCheck $isoTask).State -eq 'Attention') 'An unfinished download under Microsoft''s name is reported.'
+    Move-Item -LiteralPath "$msIso.download" -Destination $msIso
+    Assert ((Get-ImageInfo 'AzureLocalIso').Dest -eq $msIso) 'A finished download under Microsoft''s name is used.'
+    Assert ((Get-ImageLabel (Get-ImageInfo 'AzureLocalIso')) -eq $isoName) 'The ISO card shows Microsoft''s file name.'
+    Assert ((Get-TaskCheck $isoTask).State -eq 'Done') 'A finished download under Microsoft''s name counts as done.'
+    $cpu = { param($Vmx, $Slat, $Firmware) [pscustomobject]@{ VMMonitorModeExtensions = $Vmx; SecondLevelAddressTranslationExtensions = $Slat; VirtualizationFirmwareEnabled = $Firmware } }
+    $virt = Test-ALFHyperVCapable -Processor (& $cpu $true $true $true) -HyperVInstalled $false -VbsStatus 0
+    Assert ($virt.State -eq 'Capable' -and $virt.Details -eq 'Virtualization extensions: yes, SLAT: yes, enabled in firmware: yes') 'Nested virtualization reads as able to run Hyper-V.'
+    $virt = Test-ALFHyperVCapable -Processor (& $cpu $false $false $false) -HyperVInstalled $false -VbsStatus 0
+    Assert ($virt.State -eq 'NotCapable' -and $virt.Reason -match "can't run Hyper-V") 'A VM size without nested virtualization is not able to run Hyper-V.'
+    $virt = Test-ALFHyperVCapable -Processor (& $cpu $false $false $false) -HyperVInstalled $false -VbsStatus 2
+    Assert ($virt.State -eq 'Unknown' -and $virt.Reason -match 'Virtualization-based security') 'Virtualization-based security hides the CPU settings, so it is not a clear no.'
+    Assert ((Test-ALFHyperVCapable -Processor (& $cpu $false $false $false) -HyperVInstalled $true -VbsStatus 0).State -eq 'Capable') 'Hyper-V already installed proves the VM can run it.'
+    Assert ((Test-ALFHyperVCapable -Processor $null -HyperVInstalled $false -VbsStatus $null).State -eq 'Unknown') 'Unreadable CPU settings are not a clear no.'
+    Assert ((Test-ALFHyperVCapable -Processor (& $cpu $true $false $true) -HyperVInstalled $false -VbsStatus 0).State -eq 'Unknown') 'Incomplete CPU settings are not a clear no.'
+    Assert ((Test-ALFHyperVCapable -Processor (& $cpu $true $true $null) -HyperVInstalled $false -VbsStatus 0).State -eq 'Capable') 'An unreported firmware setting does not block a capable CPU.'
+    $script:VirtCheck = @{ State = 'NotCapable'; Reason = "This VM size can't run Hyper-V."; Details = 'x' }
+    $diskCheck = Get-TaskCheck ([pscustomobject]@{ Id = 'Disk' })
+    Assert ($diskCheck.State -eq 'Attention' -and $diskCheck.Detail -match 'resize the Azure VM') 'The step 1 card flags a VM size that cannot run Hyper-V.'
+    $hyperVTask = [pscustomobject]@{ Id = 'HyperV' }
+    function Get-Service { param($Name, $ErrorAction) if ($script:VmmsStatus) { [pscustomobject]@{ Name = $Name; Status = $script:VmmsStatus } } }
+    function Get-WindowsFeature { param($Name, $ErrorAction) $script:FeatureCalls += $ProgressPreference; $script:Feature }
+    $progressBefore = $ProgressPreference
+    try {
+        $ProgressPreference = 'Continue'
+        $script:FeatureCalls = @(); $script:VmmsStatus = 'Running'; $script:Feature = $null
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'Done' -and $script:FeatureCalls.Count -eq 0) 'A running Hyper-V service is done without the slow feature lookup.'
+        $script:VmmsStatus = $null; $script:Feature = [pscustomobject]@{ Installed = $false; InstallState = 'Available' }
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'NotDone' -and ($script:FeatureCalls -join ',') -eq 'SilentlyContinue') 'Without Hyper-V the feature lookup runs with no progress bar.'
+        $script:Feature = [pscustomobject]@{ Installed = $true; InstallState = 'InstallPending' }
+        Assert ((Get-TaskCheck $hyperVTask).Detail -match 'Restart the host to finish installing') 'A pending Hyper-V install asks for a restart.'
+        $script:VmmsStatus = 'Stopped'; $script:Feature = [pscustomobject]@{ Installed = $true; InstallState = 'Installed' }
+        Assert ((Get-TaskCheck $hyperVTask).State -eq 'Attention') 'Installed Hyper-V with a stopped service needs attention.'
+        Assert ($ProgressPreference -eq 'Continue') 'Hiding the bar does not change the console''s own progress setting.'
+    }
+    finally { Remove-Item function:Get-Service, function:Get-WindowsFeature; $ProgressPreference = $progressBefore }
+    $consoleAst = Read-Ast (Join-Path $root 'ALFHostConsole.ps1')
+    $windowXaml = $consoleAst.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('<Window ') }, $true).Value
+    $hostWindow = [Windows.Markup.XamlReader]::Parse($windowXaml)
+    $hostLine = @($hostWindow.FindName('panelHost').Children | ForEach-Object Name)
+    Assert (($hostLine -join '|') -eq 'txtHost|badgeHyperV|txtScripts') 'The Hyper-V badge sits on the host line before the scripts folder.'
+    foreach ($name in 'badgeHyperV', 'txtHyperV') { $ui[$name] = $hostWindow.FindName($name) }
+    foreach ($name in '$Brush', '$Colors') {
+        $code = $consoleAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq $name } | Select-Object -First 1
+        . ([scriptblock]::Create($code.Extent.Text))
+    }
+    $badge = {
+        param($State)
+        $script:VirtCheck = if ($State) { @{ State = $State; Reason = "Reason $State."; Details = 'CPU details' } } else { $null }
+        Update-HyperVBadge
+        @{ Text = $ui.txtHyperV.Text; Color = $ui.badgeHyperV.Background.ToString(); Tip = [string]$ui.badgeHyperV.ToolTip }
+    }
+    $shown = & $badge 'NotCapable'
+    Assert ($shown.Text -eq 'Hyper-V capable: No' -and $shown.Color -eq '#FFA4262C' -and $shown.Tip -match 'Reason NotCapable\. CPU details' -and $shown.Tip -match 'Resize the Azure VM') 'A VM that cannot run Hyper-V shows a red No badge with the resize advice.'
+    $shown = & $badge 'Capable'
+    Assert ($shown.Text -eq 'Hyper-V capable: Yes' -and $shown.Color -eq '#FF107C10' -and $shown.Tip -eq 'Reason Capable. CPU details') 'A capable VM shows a green Yes badge.'
+    $shown = & $badge 'Unknown'
+    Assert ($shown.Text -eq 'Hyper-V capable: Unknown' -and $shown.Color -eq '#FF8A6100' -and $shown.Tip -match 'Step 1 checks again') 'An unclear check shows an amber Unknown badge.'
+    $shown = & $badge $null
+    Assert ($shown.Text -eq 'Hyper-V capable: Unknown' -and $shown.Color -eq '#FF8A6100' -and $shown.Tip -match "Couldn't run the Hyper-V check") 'A failed check shows Unknown, not Yes.'
+    $script:VirtCheck = $null
     Assert (-not @(Get-ChildItem -LiteralPath $fixtureRoot -Filter '*.tmp').Count) 'No settings temporary files may remain.'
     Write-Output "PASS: $script:Passed focused node-selection checks; real WPF controls, no provisioning."
 }

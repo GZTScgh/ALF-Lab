@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.1.1
+﻿# Version: ALF Lab Builder 2.1.2
 # Runs one guest configuration step. A receipt records execution, not configuration verification.
 param(
     [Parameter(Mandatory = $true)][string]$ScriptPath,
