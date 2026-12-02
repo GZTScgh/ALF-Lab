@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 02.Host-InstallHyperV.ps1
 # Installs the Hyper-V role and management tools on the host
 #

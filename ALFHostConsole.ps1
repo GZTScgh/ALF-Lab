@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.1.2"
+$ALFVersion = "2.1.3"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -102,7 +102,7 @@ $Tasks = @(
         Text  = "Creates $AdminStationName with {{AdminVcpus}} vCPUs / {{AdminMemoryGB}} GB static RAM from the evaluation VHDX with Hyper-V Time Synchronization disabled. Then connect to it, finish Windows setup and sign in once." }
     [pscustomobject]@{ Id = "Copy";     Kind = "Script";   Script = "05.Host-CopyScriptsToVM.ps1"; Args = ""; Needs = @("DC", "Admin")
         Title = "Copy the scripts into the DC and admin station"
-        Text  = "Disables Hyper-V Time Synchronization on the DC/admin VMs and copies scripts and guided guest consoles into C:\ISO inside each VM. Adds an ALF DC Console or ALF Admin Console shortcut to local Administrator's desktop in the corresponding VM. After Windows setup, use the desktop shortcut or the matching launcher in C:\ISO." }
+        Text  = "Disables Hyper-V Time Synchronization on the DC/admin VMs and copies scripts and guided guest consoles into C:\ISO inside each VM. The admin station also gets the deployment troubleshooter (ALFDeploymentTroubleshooter.ps1 and AzureLocal-DeploymentTroubleshooter.ps1). Adds an ALF DC Console or ALF Admin Console shortcut to local Administrator's desktop in the corresponding VM. After Windows setup, use the desktop shortcut or the matching launcher in C:\ISO." }
     [pscustomobject]@{ Id = "Nodes";    Kind = "Script";   Script = "10.Host-CreateNodeVMs.ps1"; Args = ""; Needs = @("Disk", "AzureLocalIso", "Switches")
         Title = "Create the Azure Local node VMs"
         Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node." }

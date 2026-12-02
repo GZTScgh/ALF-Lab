@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 00.Workstation-CreateHostVM.ps1
 # Creates the Azure VM that hosts the whole nested lab
 #

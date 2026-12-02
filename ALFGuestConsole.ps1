@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.1.2
+# Version: ALF Lab Builder 2.1.3
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.1.2'
+$ALFVersion = '2.1.3'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -107,6 +107,18 @@ function Start-GuestTroubleshooter {
     try {
         Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$path`"" -WorkingDirectory $Here -ErrorAction Stop
         Write-GuestLog 'Opened the deployment troubleshooter in its own window. Its checks are read-only and run on this node only.'
+    }
+    catch { Write-GuestLog "Could not open the deployment troubleshooter: $($_.Exception.Message)" }
+}
+function Start-GuestDeploymentTroubleshooter {
+    $path = Join-Path $Here 'ALFDeploymentTroubleshooter.ps1'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Write-GuestLog 'ALFDeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy scripts) again in the Host Console to deliver it.'
+        return
+    }
+    try {
+        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$path`"" -WorkingDirectory $Here -ErrorAction Stop
+        Write-GuestLog 'Opened the deployment troubleshooter in its own window. It connects to a node with PowerShell remoting and only reads.'
     }
     catch { Write-GuestLog "Could not open the deployment troubleshooter: $($_.Exception.Message)" }
 }
@@ -424,6 +436,20 @@ $AdminToolsXaml = @'
   </StackPanel>
 </Border>
 '@
+$AdminDeployXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,2,0,6">
+  <StackPanel>
+    <TextBlock Text="Watch the Azure Local deployment" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#0B5394"/>
+    <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+               Text="After you start the deployment in the Azure portal, open the troubleshooter to find the deployment logs on the nodes, see whether they are still being written, and tell a deployment that is progressing from one that has stalled. It only reads from the nodes and does not change the setup step status."/>
+    <WrapPanel>
+      <Button Name="btnDeployTroubleshooter" Content="Open deployment troubleshooter" Width="260" Height="30" Margin="0,0,8,6"
+              ToolTip="Open the deployment troubleshooter in its own window. It connects to a node with PowerShell remoting (sign in as the node's local administrator)."/>
+    </WrapPanel>
+  </StackPanel>
+</Border>
+'@
 $Brush = New-Object Windows.Media.BrushConverter
 $Colors = @{
     Done=$Brush.ConvertFromString('#107C10'); NotDone=$Brush.ConvertFromString('#605E5C')
@@ -475,6 +501,10 @@ if ($Role -eq 'Admin') {
     $ui.btnWacDownload.Add_Click({ Open-GuestLink 'the Windows Admin Center download' $AdminLinks.WacDownload })
     $ui.btnAzureCli.Add_Click({ Start-GuestAzureCliInstall })
     $ui.panelTasks.Children.Add($adminTools) | Out-Null
+    $adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
+    $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
+    $ui.btnDeployTroubleshooter.Add_Click({ Start-GuestDeploymentTroubleshooter })
+    $ui.panelTasks.Children.Add($adminDeploy) | Out-Null
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })

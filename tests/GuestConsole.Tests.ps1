@@ -120,7 +120,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Apply-Gue
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.1.2'
+$Role = 'Node'; $ALFVersion = '2.1.3'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -186,7 +186,7 @@ finally {
     foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
 }
 
-foreach ($name in 'AdminToolsXaml','AdminLinks','AzureCliWinget') {
+foreach ($name in 'AdminToolsXaml','AdminDeployXaml','AdminLinks','AzureCliWinget') {
     $assign = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
     Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
 }
@@ -194,6 +194,21 @@ Assert ($AdminLinks.WacDownload -eq 'https://aka.ms/DownloadWAC' -and $AdminLink
 Assert ($AzureCliWinget -match '^winget install -e --id Microsoft\.AzureCLI ' -and $AzureCliWinget -match '--accept-source-agreements' -and $AzureCliWinget -match '--accept-package-agreements') 'Azure CLI installs by exact winget id without interactive agreement prompts.'
 $adminIf = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$Role -eq 'Admin'" }, $true))
 Assert ($adminIf.Count -eq 1 -and $adminIf[0].Clauses[0].Item2.Extent.Text.Contains('$ui.panelTasks.Children.Add($adminTools)') -and ([regex]::Matches($source, [regex]::Escape('Parse($AdminToolsXaml)'))).Count -eq 1 -and @(Get-GuestTasks Admin).Count -eq 1) 'Only the Admin console adds the optional WAC/Azure CLI panel, without adding a setup step.'
+$adminBody = $adminIf[0].Clauses[0].Item2.Extent.Text
+Assert ($adminBody.Contains('$ui.panelTasks.Children.Add($adminDeploy)') -and $adminBody.Contains('Start-GuestDeploymentTroubleshooter') -and $adminBody.IndexOf('Children.Add($adminTools)') -lt $adminBody.IndexOf('Children.Add($adminDeploy)') -and ([regex]::Matches($source, [regex]::Escape('Parse($AdminDeployXaml)'))).Count -eq 1) 'Only the Admin console adds the deployment troubleshooter card, below the WAC/Azure CLI panel.'
+$adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
+$deployButton = $adminDeploy.FindName('btnDeployTroubleshooter')
+Assert ($deployButton -and $deployButton.Content -eq 'Open deployment troubleshooter' -and "$($deployButton.ToolTip)" -match 'remoting') 'The Admin deployment card has one button that opens the remote deployment troubleshooter.'
+$adminDeploy.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
+$adminDeploy.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
+foreach ($width in 960, 1236) {
+    $adminDeploy.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
+    $adminDeploy.Arrange([Windows.Rect]::new(0, 0, $width, $adminDeploy.DesiredSize.Height))
+    $adminDeploy.UpdateLayout()
+    Assert ($adminDeploy.DesiredSize.Height -le 260) 'The deployment troubleshooter card stays compact below the Admin tools panel.'
+    $bounds = $deployButton.TransformToAncestor($adminDeploy).TransformBounds([Windows.Rect]::new($deployButton.RenderSize))
+    Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'The deployment troubleshooter button stays inside the available width.'
+}
 $adminTools = [Windows.Markup.XamlReader]::Parse($AdminToolsXaml)
 $adminUi = @{}
 foreach ($name in 'btnWacWhatsNew','btnWacDownload','btnAzureCli','txtAdminLinks') { $adminUi[$name] = $adminTools.FindName($name) }
@@ -211,7 +226,7 @@ foreach ($width in 960, 1236) {
         Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'Admin tool buttons and link text stay inside the available width.'
     }
 }
-foreach ($name in 'Open-GuestLink','Start-GuestAzureCliInstall') {
+foreach ($name in 'Open-GuestLink','Start-GuestAzureCliInstall','Start-GuestDeploymentTroubleshooter') {
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0]
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -238,6 +253,21 @@ try {
     $script:FailStart = $true
     Start-GuestAzureCliInstall
     Assert (@($script:DetailLogs)[-1] -match 'Could not start' -and @($script:DetailLogs)[-1].Contains($AzureCliWinget)) 'A failed launch shows the winget command to run manually.'
+    $deployFolder = Join-Path ([IO.Path]::GetTempPath()) ('alf-deploy-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $deployFolder)
+    try {
+        $Here = $deployFolder
+        $script:FailStart = $false; $script:Started = $null
+        Start-GuestDeploymentTroubleshooter
+        Assert ($null -eq $script:Started -and @($script:DetailLogs)[-1] -match 'ALFDeploymentTroubleshooter\.ps1 is not in this folder' -and @($script:DetailLogs)[-1] -match 'step 8') 'A missing deployment troubleshooter starts nothing and points to Host Console step 8.'
+        [IO.File]::WriteAllText((Join-Path $deployFolder 'ALFDeploymentTroubleshooter.ps1'), '#')
+        Start-GuestDeploymentTroubleshooter
+        Assert ($script:Started.FilePath -eq 'powershell.exe' -and $script:Started.ArgumentList -match '-STA' -and $script:Started.ArgumentList -match '-ExecutionPolicy Bypass' -and $script:Started.ArgumentList.Contains((Join-Path $deployFolder 'ALFDeploymentTroubleshooter.ps1')) -and $script:Started.WorkingDirectory -eq $deployFolder) 'The deployment troubleshooter opens in its own STA PowerShell window from the scripts folder.'
+        $script:FailStart = $true
+        Start-GuestDeploymentTroubleshooter
+        Assert (@($script:DetailLogs)[-1] -match 'Could not open the deployment troubleshooter') 'A failed troubleshooter launch is logged.'
+    }
+    finally { $Here = 'C:\ISO'; Microsoft.PowerShell.Management\Remove-Item -LiteralPath $deployFolder -Recurse -Force }
 }
 finally { foreach ($name in 'Start-Process','Get-Command') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" } }
 
@@ -246,6 +276,17 @@ $fn = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.Fu
 . ([scriptblock]::Create($fn.Extent.Text))
 $call = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Copy-ALFGuestConsoleShortcut' }, $true)[0]
 Assert ($call.Parent.Parent.Parent -is [Management.Automation.Language.ForEachStatementAst] -and $call.Extent.Text -match 'GuestLaunchers\[\$VMName\]') 'Shortcut delivery applies to every prepared DC/admin VM using its own delivered launcher, not only the DC.'
+foreach ($name in 'ConsoleFiles','GuestLaunchers','GuestExtraFiles') {
+    $assign = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
+    Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
+}
+$requiredAssign = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Required' }, $true)[0]
+$VMName = '{{AdminStationName}}'
+$adminRequired = @(& ([scriptblock]::Create($requiredAssign.Right.Extent.Text)))
+$VMName = 'ContosoDC1'
+$dcRequired = @(& ([scriptblock]::Create($requiredAssign.Right.Extent.Text)))
+Assert (@($GuestExtraFiles.Keys).Count -eq 1 -and $adminRequired -contains 'ALFDeploymentTroubleshooter.ps1' -and $adminRequired -contains 'AzureLocal-DeploymentTroubleshooter.ps1' -and $adminRequired -contains 'Launch-ALFAdminConsole.cmd') 'Script 05 delivers and requires both deployment troubleshooter files on the admin station.'
+Assert ($dcRequired.Count -eq ($ConsoleFiles.Count + 1) -and $dcRequired -notcontains 'ALFDeploymentTroubleshooter.ps1' -and $dcRequired -notcontains 'AzureLocal-DeploymentTroubleshooter.ps1' -and $dcRequired -notcontains '') 'The DC gets only its console files, without the deployment troubleshooter or empty entries.'
 $script:ShortcutMock = [pscustomobject]@{ TargetPath=''; WorkingDirectory=''; Description=''; IconLocation=''; Saved=$false }
 $script:ShortcutMock | Add-Member -MemberType ScriptMethod -Name Save -Value { $this.Saved = $true }
 $script:ShellMock = [pscustomobject]@{}
