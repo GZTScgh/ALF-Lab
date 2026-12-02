@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.1.3
+# Version: ALF Lab Builder 2.1.4
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.1.3'
+$ALFVersion = '2.1.4'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -244,6 +244,90 @@ function Refresh-GuestStatus {
         Update-GuestTargetVersionEditor
     }
 }
+function New-GuestDestructiveDialog([string]$ComputerName) {
+    $dialogXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="STOP - destructive disk cleanup" Width="640" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="15" Background="White">
+  <Border Name="frame" BorderBrush="#C50F1F" BorderThickness="8">
+    <StackPanel>
+      <Border Name="banner" Background="#C50F1F" Padding="16,14">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Grid Name="stopSign" Width="76" Height="76" VerticalAlignment="Center">
+            <Polygon Points="22,0 54,0 76,22 76,54 54,76 22,76 0,54 0,22" Fill="White"/>
+            <Polygon Points="24,5 52,5 71,24 71,52 52,71 24,71 5,52 5,24" Fill="#A4262C"/>
+            <TextBlock Text="STOP" Foreground="White" FontSize="19" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+          <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+            <TextBlock Text="DESTRUCTIVE DISK CLEANUP" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
+            <TextBlock Name="txtTarget" Foreground="White" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <StackPanel Margin="20,16,20,8">
+        <TextBlock TextWrapping="Wrap" FontWeight="SemiBold"
+                   Text="Configure this node removes every storage pool and clears all eligible data disks (every disk that is not boot, system or USB) on this computer. Cleared data cannot be recovered."/>
+        <Border Background="#FDE7E9" BorderBrush="#C50F1F" BorderThickness="2" CornerRadius="4" Padding="12,8" Margin="0,12,0,0">
+          <TextBlock TextWrapping="Wrap" Foreground="#A4262C" FontWeight="Bold"
+                     Text="NEVER run this on a node that is already part of a deployed Azure Local cluster. Only continue on a new node you are building for the first time."/>
+        </Border>
+        <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,12,0,0" Text="Not sure? Choose Cancel. Enter and Esc both cancel."/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="20,8,20,18">
+        <Button Name="btnCancel" Content="Cancel - keep my disks" IsDefault="True" IsCancel="True" MinWidth="200" Height="40" Margin="0,0,10,0" FontWeight="SemiBold"/>
+        <Button Name="btnErase" Content="Erase disks and configure" MinWidth="240" Height="40" Background="#C50F1F" Foreground="White" BorderBrush="#750B1C" FontWeight="Bold">
+          <Button.Template>
+            <ControlTemplate TargetType="Button">
+              <Border Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="2" CornerRadius="3" Padding="14,0">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#A4262C"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="#750B1C"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="Black"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Button.Template>
+        </Button>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $dialog = [Windows.Markup.XamlReader]::Parse($dialogXaml)
+    $dialog.FindName('txtTarget').Text = "This erases data on THIS node: $ComputerName"
+    # One slow pulse per second (well under the 3-flashes-per-second safety limit).
+    $pulse = New-Object Windows.Media.Animation.ColorAnimation
+    $pulse.From = [Windows.Media.Color]::FromRgb(0x75, 0x0B, 0x1C)
+    $pulse.To = [Windows.Media.Color]::FromRgb(0xE8, 0x11, 0x23)
+    $pulse.Duration = [Windows.Duration]::new([TimeSpan]::FromMilliseconds(500))
+    $pulse.AutoReverse = $true
+    $pulse.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $flash = New-Object Windows.Media.SolidColorBrush $pulse.From
+    $dialog.FindName('banner').Background = $flash
+    $dialog.FindName('frame').BorderBrush = $flash
+    $flash.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $pulse)
+    $dialog.FindName('btnErase').Add_Click({ param($s) [Windows.Window]::GetWindow($s).DialogResult = $true })
+    $dialog.Add_Loaded({
+        param($s)
+        $s.FindName('btnCancel').Focus() | Out-Null
+        try { [System.Media.SystemSounds]::Hand.Play() } catch { }
+    })
+    $dialog
+}
+function Confirm-GuestDestructiveStep {
+    try {
+        $dialog = New-GuestDestructiveDialog $env:COMPUTERNAME
+        $dialog.Owner = $window
+        return [bool]$dialog.ShowDialog()
+    }
+    catch {
+        Write-GuestLog "The red warning window could not open ($($_.Exception.Message)); using a standard warning."
+        $message = "STOP: this removes storage pools and clears eligible data disks on THIS node ($env:COMPUTERNAME). Never run it on a deployed cluster.`n`nErase the disks and configure this node?"
+        return ([Windows.MessageBox]::Show($window, $message, 'STOP - destructive disk cleanup', 'YesNo', 'Stop', 'No') -eq 'Yes')
+    }
+}
 function Start-GuestStep([string]$Id) {
     $task = $Tasks | Where-Object Id -eq $Id | Select-Object -First 1
     if (-not $task) { throw "Unknown guest step '$Id'." }
@@ -260,9 +344,9 @@ function Start-GuestStep([string]$Id) {
         $titles = @($Tasks | Where-Object Id -in $missing | ForEach-Object Title)
         if ([Windows.MessageBox]::Show($window, "These steps are not done yet:`n$($titles -join "`n")`n`nRun this step anyway?", 'Earlier steps incomplete', 'YesNo', 'Warning') -ne 'Yes') { return }
     }
-    if ($task.Destructive) {
-        $message = 'This removes storage pools and clears eligible data disks on THIS node. Never run it on a deployed cluster. Continue?'
-        if ([Windows.MessageBox]::Show($window, $message, 'Destructive disk cleanup', 'YesNo', 'Warning') -ne 'Yes') { return }
+    if ($task.Destructive -and -not (Confirm-GuestDestructiveStep)) {
+        Write-GuestLog 'Cancelled the destructive disk cleanup. Nothing was run and no disks were changed.'
+        return
     }
     $resultPath = Join-Path $Here ("ALFGuestConsole-$Role-$Id-" + [guid]::NewGuid().ToString('N') + '.json')
     $script:Records[$Id] = @{ Started=(Get-Date).ToString('o'); ResultPath=$resultPath }

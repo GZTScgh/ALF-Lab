@@ -1,6 +1,6 @@
 ﻿# Run in an approved STA PowerShell session. UI/state and mocked delivery only; no guest configuration is launched.
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider
 $script:Passed = 0
 function Assert($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -60,6 +60,48 @@ foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=1}, @{Role='Nod
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
+$dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-GuestDestructiveDialog' }, $true)[0]
+. ([scriptblock]::Create($dialogFn.Extent.Text))
+$dialog = New-GuestDestructiveDialog 'AzL2104Node1'
+$cancel = $dialog.FindName('btnCancel'); $erase = $dialog.FindName('btnErase')
+Assert ($dialog.FindName('txtTarget').Text -match 'THIS node: AzL2104Node1$') 'The red warning names the node whose disks will be erased.'
+Assert ($cancel.IsDefault -and $cancel.IsCancel -and -not $erase.IsDefault -and -not $erase.IsCancel) 'Enter and Esc choose Cancel; only an explicit Erase click continues.'
+Assert ($erase.Background.Color.R -ge 0xC0 -and $erase.Background.Color.G -lt 0x40 -and $erase.Foreground.Color -eq [Windows.Media.Colors]::White) 'The erase button is red with white text.'
+$flash = $dialog.FindName('banner').Background
+Assert ($flash.HasAnimatedProperties -and [object]::ReferenceEquals($flash, $dialog.FindName('frame').BorderBrush)) 'The red banner and frame flash together.'
+$dialog.WindowStartupLocation = 'Manual'; $dialog.Left = -3000; $dialog.Top = 0; $dialog.ShowActivated = $false
+$dialog.Show()
+try {
+    $dialog.UpdateLayout()
+    Assert ($dialog.ActualWidth -le 1000 -and $dialog.ActualHeight -le 700) 'The red warning fits a 1024x768 screen.'
+    foreach ($button in $cancel, $erase) {
+        $bounds = $button.TransformToAncestor($dialog.Content).TransformBounds([Windows.Rect]::new($button.RenderSize))
+        Assert ($bounds.Left -ge 0 -and $bounds.Right -le $dialog.Content.ActualWidth -and $bounds.Width -gt 0) 'Both warning buttons are fully visible.'
+    }
+}
+finally { $dialog.Close() }
+function Get-DestructiveChoice([string]$ButtonName) {
+    $state = @{ Dialog = (New-GuestDestructiveDialog 'AzL2104Node1'); Button = $ButtonName; TimedOut = $false; Guard = (New-Object Windows.Threading.DispatcherTimer) }
+    $state.Dialog.WindowStartupLocation = 'Manual'; $state.Dialog.Left = -3000; $state.Dialog.Top = 0
+    $state.Guard.Interval = [TimeSpan]::FromSeconds(15)
+    $state.Guard.Add_Tick({ $state.Guard.Stop(); $state.TimedOut = $true; $state.Dialog.Close() }.GetNewClosure())
+    # Invoke through UI Automation so the real button click path (including IsCancel) runs.
+    $state.Dialog.Add_ContentRendered({
+        $peer = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($state.Dialog.FindName($state.Button))
+        [Windows.Automation.Provider.IInvokeProvider].GetMethod('Invoke').Invoke($peer.GetPattern('Invoke'), $null) | Out-Null
+    }.GetNewClosure())
+    $state.Guard.Start()
+    $result = $state.Dialog.ShowDialog()
+    $state.Guard.Stop()
+    if ($state.TimedOut) { throw "The red warning did not respond to $ButtonName." }
+    [bool]$result
+}
+Assert ((Get-DestructiveChoice 'btnErase') -eq $true) 'Only Erase disks and configure lets the destructive step run.'
+Assert ((Get-DestructiveChoice 'btnCancel') -eq $false) 'Cancel - keep my disks runs nothing.'
+$startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
+$confirmStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-GuestDestructiveStep' }, $true)[0].Extent.Text
+Assert ($startStep.Contains('-not (Confirm-GuestDestructiveStep)') -and -not $startStep.Contains("'Destructive disk cleanup', 'YesNo', 'Warning'")) 'Configure this node asks with the red STOP window instead of the yellow warning.'
+Assert ($confirmStep.Contains('$dialog.Owner = $window') -and $confirmStep.Contains("'YesNo', 'Stop', 'No')")) 'If the red window cannot open, the fallback warning uses the Stop icon with No as the default.'
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
@@ -120,7 +162,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Apply-Gue
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.1.3'
+$Role = 'Node'; $ALFVersion = '2.1.4'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {

@@ -1,4 +1,4 @@
-# ALF Lab Builder v2.1.3 - release checklist
+# ALF Lab Builder v2.1.4 - release checklist
 
 - [ ] Planning Console group 4: **Azure Local image release** lists 2601 to 2611 (default 2608); rollout fills scripts 01/10 and the Host Console with `https://aka.ms/hcireleaseimage/<release>`. The download keeps Microsoft's file name in `C:\ISO` (fallback `AzureLocal-<release>.iso`), and the step 3 card shows that name once the download starts. An ISO already in `C:\ISO` for the same release is reused; an unpublished release (2611) fails the download visibly (tiny-file check) instead of creating nodes from a bad ISO.
 - [ ] **Target solution version (optional)**: blank leaves script 14's pick list; a four-part value (for example `12.2610.1004.50`) reaches script 14 after rollout; a malformed value fails **Check values**. The Node Console override still wins on that node.
@@ -37,7 +37,7 @@
 - [ ] Section 2 defaults: SuperHost 96 GB/20 available vCPUs, 16-GB host RAM reserve; DC 2/2 GB, Admin 2/4 GB, each node 12/36 GB. All fields persist and minimums are enforced.
 - [ ] SuperHost available vCPUs 12 to 19 (try 16) passes with an amber *below the recommended 20* warning in the Planning Console, script 00 and host scripts 04dc/04adm/10; 11 is INVALID LAB SIZING; 20 shows no below-recommended warning. An older plan's "(min 20)" label becomes "(min 12, 20 recommended)" and keeps its value.
 - [ ] **[untested on guests]** DC Console step 2 (07dc) creates the forest and restarts without asking for a DSRM password; its script window shows "Set a random DSRM password". After the restart, sign-in as `<NetBIOS>\Administrator` works and step 2 shows Done.
-- [ ] Load a `LabValues.json` whose Template folder is a 2.1.0 folder (Rollout folder = its `Rollout`): the log notes the switch, both folder boxes show this Planning Console's folder and `Rollout`, and the rollout is 2.1.3 (16 vCPUs warns, not blocks). A 2.1.0 file placed in the template folder blocks rollout with its name and version; nothing is written.
+- [ ] Load a `LabValues.json` whose Template folder is a 2.1.0 folder (Rollout folder = its `Rollout`): the log notes the switch, both folder boxes show this Planning Console's folder and `Rollout`, and the rollout is 2.1.4 (16 vCPUs warns, not blocks). A 2.1.0 file placed in the template folder blocks rollout with its name and version; nothing is written.
 - [ ] Default summary is 78/80 GB guest budget, 18 GB host headroom, 28 shared guest vCPUs/20 host vCPUs; CPU sharing warns and does not block. RAM over-allocation, a guest exceeding host CPUs or known SKU-memory mismatch blocks command copy/rollout.
 - [ ] Choose a larger matching SKU and increase allocations; every applied node name (including overrides) receives identical selected sizes. New creation consumes the saved values; existing VMs are not automatically resized.
 - [ ] Actual undersized SuperHost fails before guest disks/VMs are created; normal nominal-vs-OS RAM accounting is tolerated. Script 00 checks the budget before Azure resource creation.
@@ -51,7 +51,7 @@
 - [ ] Node-only read-only Arc values and NTP/domain time-status panels sit below the Arc card at 1024/1300 widths. Copyable tenant/subscription/RG/region/target version match the delivered script; machine is the actual node. Edited/pinned inputs refresh; a blank target prompts selection only during script execution. Time source/last sync/stratum come from `w32tm /query /status`, never a resync. Missing/unfilled/dynamic settings and failed/empty time queries are explicit; one failed panel does not hide the other.
 - [ ] Node **Target version (next Arc run) / Apply** accepts four numeric version parts, saves only in that node's state and survives restart. Blank restores the delivered script default. Dirty edits block Arc Run; running steps disable editing. Verify exact named-parameter forwarding only to script 14, no automatic update or installed-version claim, malformed state failure and atomic save preservation. Run focused status/console tests normally.
 - [ ] DC AD tools card checks module installation only; optional OU/account exercise and cross-VM/Azure/deployment prerequisites are not claimed verified.
-- [ ] Node setup retains a destructive confirmation. Existing cluster membership disables rerun; deployed lab storage need not remain RAW. An unknown/failed cluster lookup must not allow disk cleanup.
+- [ ] Node setup retains a destructive confirmation: **Configure this node** opens the flashing red STOP window naming this node. Enter, Esc, Cancel and closing the window run nothing and log the cancel; only **Erase disks and configure** starts script 12. Existing cluster membership disables rerun; deployed lab storage need not remain RAW. An unknown/failed cluster lookup must not allow disk cleanup.
 - [ ] Four prepared RAW disks and no non-primordial storage pool report ready for cluster pooling. A primordial pool alone is normal; actual pools, wrong/non-RAW/offline/read-only disks and genuine provider failures remain visible.
 - [ ] All five source and four rollout CMD launchers start with byte 0x40 (`@echo off`), contain no BOM, and stay ASCII after fresh rollout. PowerShell/text Unicode is preserved; a non-ASCII CMD template fails visibly without a lossy write.
 - [ ] Run tests\LauncherEncoding.Tests.ps1 and tests\GuestStatus.Tests.ps1 normally in an approved PowerShell session. Preserve v2.0.16 process/receipt state; do not run actual guest disk cleanup during validation.
@@ -81,7 +81,7 @@
 - [ ] **[untested on hosts]** Host Console step 9: **Number of nodes** offers 2-16 (default 2, or the saved count after restart). Raising it adds pre-filled, distinct name boxes; Apply with 3 nodes on a host large enough, then verify script 10 creates 3 VMs, script 11 assigns the first three node IPs in order and step 10 delivers to all three. On the default 96 GB host, script 10 must stop before creating any VM. With the default `.51 - .59` range, Apply must refuse 10 or more nodes.
 - [ ] Reject duplicate/invalid/reserved names; block both node steps with unapplied edits and prevent changing names or the node count during a running host step.
 - [ ] A previous selection's run history must not complete the newly selected nodes; existing VMs must not be renamed or deleted.
-- [ ] Copy `ALFNodeSettings.ps1` with all v2.1.3 host files; retain the host-local `ALFHostConsole-Nodes.json` during refresh.
+- [ ] Copy `ALFNodeSettings.ps1` with all v2.1.4 host files; retain the host-local `ALFHostConsole-Nodes.json` during refresh.
 
 Complete these before publishing. Items marked **[untested]** were changed for the release
 and haven't been run end to end yet.
@@ -96,13 +96,13 @@ and haven't been run end to end yet.
 - [ ] Section 2: **Azure CLI - create host VM** is immediately after **Azure VM name**; double-click copies a PowerShell-compatible command with the plan's subscription, host RG, VM name and administrator account
 - [ ] Applying a student identifier updates the VM command; missing values show **Fill values**. VM region stays **southcentralus**, size **Standard_D48als_v7**; no password is embedded and **--nsg-rule NONE** keeps inbound RDP closed
 - [ ] **[untested]** Deploy the new VM command only after verifying regional SKU availability, quota and nested virtualization; add approved restricted access and shutdown configuration separately. Do not also run script 00 to create the same VM
-- [ ] Cluster identifier defaults to **2103** (version 2.1.3); typing alone leaves all numbered names unchanged and shows **Not applied**
+- [ ] Cluster identifier defaults to **2104** (version 2.1.4); typing alone leaves all numbered names unchanged and shows **Not applied**
 - [ ] **Apply identifier** updates all eleven naming fields and CLI/command previews; no unrelated values change
 - [ ] Save/reload and Export for sharing retain identifier and naming templates; leading zeros (e.g. **0042**) are preserved
 - [ ] Invalid/partial/non-ASCII identifiers and unapplied changes block save, command copy/file generation, Azure preparation and rollout; close-and-save stays open
 - [ ] Regenerated rollout uses the applied identifier everywhere; no stale 2105/1024 lab names remain (1024 GB disks are unchanged)
 - [ ] Older plans load without retargeting names; applying a new identifier preserves prefixes/suffixes and nested OU parents
-- [ ] **[untested]** Fresh PC: unblock the files, launch `Launch-ALFLabBuilder.cmd`; the version badge at the top shows *Version 2.1.3*
+- [ ] **[untested]** Fresh PC: unblock the files, launch `Launch-ALFLabBuilder.cmd`; the version badge at the top shows *Version 2.1.4*
 - [ ] **[untested]** Window titles and headings read `1. ALF Lab Builder - Planning Console` and `2. ALF Lab Builder - Host Console`
 - [ ] Tenant ID and Subscription ID show **Missing** until filled in
 - [ ] **Check values** - everything OK once the IDs are entered
@@ -133,7 +133,7 @@ and haven't been run end to end yet.
       `Select-String -Path .\* -Pattern '<your tenant id>','<your subscription id>','<your user name>'`
 - [ ] No `Rollout` folder, `LabValues.shareable.json`, logs or CSV reports in the package
 - [ ] `LabValues.json` Settings folders are empty and the second local admin password is empty
-- [ ] **[pending]** Update the source guide `ALF-Lab-Build-Guide-v1.0.24.docx` with the new identifier workflow, then publish `ALF-Lab-Build-Guide-v2.1.3.docx` with matching title page, page header and Appendix D. Saved plans retain their chosen four-digit identifier; missing identifiers default to 2103.
+- [ ] **[pending]** Update the source guide `ALF-Lab-Build-Guide-v1.0.24.docx` with the new identifier workflow, then publish `ALF-Lab-Build-Guide-v2.1.4.docx` with matching title page, page header and Appendix D. Saved plans retain their chosen four-digit identifier; missing identifiers default to 2104.
 
 ## Version
 - [ ] Version is the same everywhere: Lab Builder (`$ALFVersion`), `LabValues.json`, `VERSION.txt`, README, CHANGELOG, zip and folder name
