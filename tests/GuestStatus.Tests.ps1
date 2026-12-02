@@ -47,6 +47,16 @@ try {
     foreach ($invalid in '12.2602', '12.2602.1002.x', '12.2602.1002.10"; Get-Date') {
         Assert-Throws { ConvertTo-ALFGuestTargetVersion $invalid } 'Reject malformed or executable target text before saving or constructing launch arguments.'
     }
+    $choices = @(Get-ALFTargetSolutionVersionChoices)
+    $known = @($choices | Select-Object -Skip 1)
+    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.9' -and $known -contains '12.2610.1004.50') 'Version list starts with blank (pick on the node) then the newest supported release.'
+    foreach ($choice in $known) {
+        Assert ($choice -match '^[0-9]+(\.[0-9]+){3}$' -and (ConvertTo-ALFGuestTargetVersion $choice) -eq $choice -and [int]$choice.Split('.')[1] -ge 2605) "Listed version $choice is valid and still supported."
+    }
+    Assert (@($choices | Select-Object -Unique).Count -eq $choices.Count) 'Version list has no duplicates.'
+    $custom = @(Get-ALFTargetSolutionVersionChoices ' 12.2612.1005.1 ')
+    Assert ($custom.Count -eq $choices.Count + 1 -and $custom[-1] -eq '12.2612.1005.1') 'A saved version missing from the list is appended once, trimmed.'
+    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.50').Count -eq $choices.Count) 'A listed version is not duplicated.'
     Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2602.1002.10"').Replace('"LabRG"', '"UpdatedRG"'))
     $values = Get-ALFGuestArcSettingsText $folder
     Assert ($values.Contains('12.2602.1002.10') -and $values.Contains('UpdatedRG') -and -not $values.Contains('Resource group:  LabRG')) 'Reread pinned versions and edited delivered inputs instead of caching planning values.'
@@ -76,7 +86,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -84,13 +94,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.2' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.3' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.2' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.3' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.2' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.3' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'

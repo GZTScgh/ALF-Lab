@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.1.2
+# Version: ALF Lab Builder 2.1.3
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -63,6 +63,15 @@ function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
         throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.50, or leave blank to use the delivered script default.'
     }
     return $version
+}
+
+#Target solution version drop-downs (Planning Console and Node Console); the boxes stay editable for other versions.
+#Supported releases copied from Microsoft Learn "Azure Local release information" - add newer ones at the top.
+function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
+    $choices = @('', '12.2611.1004.9', '12.2610.1004.55', '12.2610.1004.50', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
+    $Selected = $Selected.Trim()
+    if ($Selected -and $Selected -notin $choices) { $choices += $Selected }
+    return $choices
 }
 
 function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '') {
@@ -312,7 +321,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'

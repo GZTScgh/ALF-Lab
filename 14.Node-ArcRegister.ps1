@@ -1,5 +1,5 @@
 ﻿######################  14.Node-ArcRegister.ps1  ######################
-# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # REGISTER NODE WITH AZURE ARC
 #
 # RUN ON: INSIDE each node (SConfig option 15 -> PowerShell), one node at a time
@@ -47,8 +47,9 @@ $Region = "{{ArcRegion}}"   #set in the Lab Builder
 #         2610 = release train as year + month (2610 = October 2026)
 #         1004 = build family - Microsoft moves it forward every few months; copy it, do not guess
 #         50   = revision - a re-release of the same train gets a higher number
-#       More published examples: 12.2604.1003.1006, 12.2602.1002.501
-#       For a release newer than these, copy the full version from the Microsoft Learn page
+#       Supported examples: 12.2611.1004.9, 12.2609.1003.7 (the Planning Console and Node Console
+#       offer the current supported versions in a drop-down list).
+#       For a release newer than the list, copy the full version from the Microsoft Learn page
 #       "Azure Local release information" (or pick it from the list when this is left blank).
 $TargetSolutionVersion = "{{TargetSolutionVersion}}"   #set in the Lab Builder (blank = pick from a list)
 #$TargetSolutionVersion = "12.2610.1004.50"   #<-- example of pinning a version

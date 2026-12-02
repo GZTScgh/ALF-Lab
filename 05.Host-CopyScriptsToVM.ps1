@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.2   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 05.Host-CopyScriptsToVM.ps1
 # Copies lab scripts from the host into a VM (no clipboard or network needed)
 #
@@ -23,6 +23,10 @@ $GuestLaunchers = @{
     "{{AdminStationName}}" = "Launch-ALFAdminConsole.cmd"
 }
 $ConsoleFiles = @("ALFGuestConsole.ps1", "ALFGuestStepRunner.ps1", "ALFGuestStatus.ps1", "ALFGuestDisplay.ps1")
+#Extra tools for one VM only: the admin station watches the Azure Local deployment from here
+$GuestExtraFiles = @{
+    "{{AdminStationName}}" = @("ALFDeploymentTroubleshooter.ps1", "AzureLocal-DeploymentTroubleshooter.ps1")
+}
 
 $SourceFolder = "C:\ISO"     #where the scripts are on the host
 $GuestFolder  = "C:\ISO"     #where they go inside the VM
@@ -80,7 +84,7 @@ foreach ($VMName in $CopyPlan.Keys) {
 
     $Scripts = @(Get-ChildItem -Path $SourceFolder -Filter $Filter -File)
     if (-not $Scripts) { Write-Warning "No scripts matching '$Filter' in $SourceFolder"; continue }
-    $Required = @($ConsoleFiles) + @($GuestLaunchers[$VMName])
+    $Required = @($ConsoleFiles) + @($GuestLaunchers[$VMName]) + @($GuestExtraFiles[$VMName] | Where-Object { $_ })
     $Missing = @($Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $SourceFolder $_) -PathType Leaf) })
     if ($Missing.Count) { throw "Guest console files missing from rollout: $($Missing -join ', '). Roll out the complete release again." }
     $Scripts += @($Required | ForEach-Object { Get-Item -LiteralPath (Join-Path $SourceFolder $_) })
