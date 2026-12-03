@@ -169,4 +169,15 @@ Assert ($imageRow.Description -eq $imageRows[0].Description -and $imageRow.Value
 $targetRow = $imagePlan.Values | Where-Object Key -eq 'TargetSolutionVersion'
 Assert ($targetRow.Description -eq $imageRows[1].Description -and $targetRow.Hint -eq $imageRows[1].Hint -and $targetRow.Value -eq '12.2609.1003.7') 'Older plans get the drop-down help text without the out-of-support examples and keep their version.'
 Assert ($imageRows[1].Description -notmatch '\b12\.260[0-4]\.' -and $ast.Extent.Text.Contains('Name="cmbTargetVersion"') -and $ast.Extent.Text.Contains('Get-ALFTargetSolutionVersionChoices $o.Value')) 'The Planning Console offers the shared version list for the target solution version.'
+$replacedText = 'OPTIONAL. ... Format Major.YYMM.Build.Revision: in 12.2610.1004.50, 12 is the major line (OS 26100 / 24H2) ...'
+$replacedPlan = [pscustomobject]@{ Values = @(
+    [pscustomobject]@{ Key = 'AzureLocalImageRelease'; Value = '2610'; Description = $imageRows[0].Description },
+    [pscustomobject]@{ Key = 'TargetSolutionVersion'; Value = '12.2610.1004.55'; Description = $replacedText; Example = '12.2610.1004.50'; Hint = 'four numbers like 12.2610.1004.50' }
+) }
+Initialize-ALFImagePlan $replacedPlan
+$targetRow = $replacedPlan.Values | Where-Object Key -eq 'TargetSolutionVersion'
+Assert ($targetRow.Description -eq $imageRows[1].Description -and $targetRow.Example -eq '12.2610.1004.57' -and $targetRow.Hint -eq $imageRows[1].Hint -and $targetRow.Value -eq '12.2610.1004.55') 'Plans from 2.1.1 to 2.1.4 get the replaced-revision help text and example; the saved value is kept for Check values to flag.'
+Assert ($imageRows[1].Description -match 'not valid' -and $imageRows[1].Description -notmatch '\b12\.2610\.1004\.5[05]\b') 'The help text explains that Arc rejects replaced revisions and does not cite one.'
+$testValues = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-Values'}, $true)[0].Extent.Text
+Assert ($testValues.Contains('Get-ALFTargetSolutionVersionWarning $i.Value') -and $testValues.Contains('$problems++')) 'Check values counts a replaced target version as a problem.'
 Write-Output "PASS: $script:Passed guest-sizing checks; no provisioning."

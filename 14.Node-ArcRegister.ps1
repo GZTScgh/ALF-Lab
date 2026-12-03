@@ -1,5 +1,5 @@
 ﻿######################  14.Node-ArcRegister.ps1  ######################
-# Version: ALF Lab Builder 2.1.4   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.5   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # REGISTER NODE WITH AZURE ARC
 #
 # RUN ON: INSIDE each node (SConfig option 15 -> PowerShell), one node at a time
@@ -14,7 +14,8 @@
 ##########################################################################
 
 param(
-    [ValidatePattern('^(?:[0-9]+(?:\.[0-9]+){3})?$')][string]$TargetSolutionVersionOverride = ''
+    [ValidatePattern('^(?:[0-9]+(?:\.[0-9]+){3})?$')][string]$TargetSolutionVersionOverride = '',
+    [switch]$NoTargetSolutionVersion
 )
 
 #Define the tenant you will use to register your machine as Arc device
@@ -41,18 +42,22 @@ $Region = "{{ArcRegion}}"   #set in the Lab Builder
 #       the nodes were installed from (no different ISO needed).
 #       It is planned in the Planning Console ("Target solution version (optional)").
 #       The Node Console's "Target version (next Arc run)" box overrides it for one node
-#       without editing this file.
-#LEARN: Version format is Major.YYMM.Build.Revision, for example 12.2610.1004.50:
+#       without editing this file, and its Remove button sends no version at all (pick from
+#       the list) even when one was planned.
+#LEARN: Version format is Major.YYMM.Build.Revision, for example 12.2610.1004.57:
 #         12   = major line (12 = Azure Local OS 26100 / 24H2, used for new deployments)
 #         2610 = release train as year + month (2610 = October 2026)
 #         1004 = build family - Microsoft moves it forward every few months; copy it, do not guess
-#         50   = revision - a re-release of the same train gets a higher number
-#       Supported examples: 12.2611.1004.9, 12.2609.1003.7 (the Planning Console and Node Console
+#         57   = revision - a re-release of the same train gets a higher number
+#       Supported examples: 12.2611.1004.10, 12.2609.1003.7 (the Planning Console and Node Console
 #       offer the current supported versions in a drop-down list).
+#LEARN: When Microsoft re-releases a train (12.2610.1004.55 was replaced by 12.2610.1004.57), Arc
+#       registration rejects the older revision: "Given TargetSolutionVersion : <version> is not valid".
+#       Always use the newest revision listed on Microsoft Learn.
 #       For a release newer than the list, copy the full version from the Microsoft Learn page
 #       "Azure Local release information" (or pick it from the list when this is left blank).
 $TargetSolutionVersion = "{{TargetSolutionVersion}}"   #set in the Lab Builder (blank = pick from a list)
-#$TargetSolutionVersion = "12.2610.1004.50"   #<-- example of pinning a version
+#$TargetSolutionVersion = "12.2610.1004.57"   #<-- example of pinning a version
 if ($TargetSolutionVersionOverride) { $TargetSolutionVersion = $TargetSolutionVersionOverride }
 
 #Show the cmdlet's internal detail as it runs ($true = more learning output)
@@ -68,8 +73,28 @@ $LogFolder = "C:\ISO\Logs"
 if ("$Tenant$Subscription$RG$Region$TargetSolutionVersion" -match '\{\{') {
     throw "This script still has placeholders ({{...}}). Open the Planning Console (Launch-ALFLabBuilder.cmd), fill in the values, and use 'Roll out scripts'."
 }
+if ($NoTargetSolutionVersion) {
+    if ($TargetSolutionVersionOverride) { throw 'Use either a target-version override or -NoTargetSolutionVersion, not both.' }
+    $TargetSolutionVersion = ''
+}
 if ($TargetSolutionVersion -and $TargetSolutionVersion -notmatch '^[0-9]+(\.[0-9]+){3}$') {
-    throw "Target solution version '$TargetSolutionVersion' must be blank or four numbers like 12.2610.1004.50. Fix it in the Planning Console and roll out again, or set it in the Node Console."
+    throw "Target solution version '$TargetSolutionVersion' must be blank or four numbers like 12.2610.1004.57. Fix it in the Planning Console and roll out again, or set it in the Node Console."
+}
+
+#Explain the most common target-version failure: a revision Microsoft has replaced with a newer one
+$TargetVersionHintShown = $false
+function Show-TargetVersionHint([string]$ErrorText) {
+    if (-not $TargetSolutionVersion -or $script:TargetVersionHintShown) { return }
+    $script:TargetVersionHintShown = $true
+    Write-Host ""
+    if ($ErrorText -match 'TargetSolutionVersion.*not valid') {
+        Write-Host "  Target version $TargetSolutionVersion was rejected - Microsoft has most likely replaced it with a newer revision." -ForegroundColor Yellow
+    } else {
+        Write-Host "  If the error says 'Given TargetSolutionVersion : $TargetSolutionVersion is not valid', that revision was replaced." -ForegroundColor Yellow
+    }
+    Write-Host "    Fix: in the Node Console set 'Target version (next Arc run)' to the newest revision of that release" -ForegroundColor Yellow
+    Write-Host "         (Microsoft Learn 'Azure Local release information'), or press Remove to pick from a list." -ForegroundColor Yellow
+    Write-Host "         If the Planning Console pinned it, change it there and roll out again. Then run this script again." -ForegroundColor Yellow
 }
 
 #Start a transcript - everything on screen is also saved to a file for later review
@@ -136,8 +161,9 @@ Write-Host "    Tenant         : $Tenant"
 Write-Host "    Subscription   : $Subscription"
 Write-Host "    Resource group : $RG"
 Write-Host "    Region         : $Region"
-if ($TargetSolutionVersion) { Write-Host "    Target version : $TargetSolutionVersion" }
-else                        { Write-Host "    Target version : (you'll be asked to pick one from a list)" }
+if ($TargetSolutionVersion)     { Write-Host "    Target version : $TargetSolutionVersion" }
+elseif ($NoTargetSolutionVersion) { Write-Host "    Target version : (removed in the Node Console - you'll be asked to pick one from a list)" }
+else                            { Write-Host "    Target version : (you'll be asked to pick one from a list)" }
 Write-Host ""
 
 
@@ -163,7 +189,14 @@ if ($ShowVerboseOutput)     { $ArcParams.Verbose = $true }
 #LEARN: If the node needs an update to reach the target version, the update takes
 #       ~40-45 minutes and then reboots. After the reboot, RUN THIS SCRIPT AGAIN to finish.
 Write-Host "  Starting Arc registration - watch for the device login code" -ForegroundColor Cyan
-Invoke-AzStackHciArcInitialization @ArcParams
+#LEARN: -ErrorVariable keeps a copy of any error so the script can explain it; try/catch handles errors that stop the cmdlet.
+try { Invoke-AzStackHciArcInitialization @ArcParams -ErrorVariable arcErrors }
+catch {
+    Show-TargetVersionHint ($_ | Out-String)
+    Stop-Transcript | Out-Null
+    throw
+}
+if ($arcErrors) { Show-TargetVersionHint ($arcErrors | Out-String) }
 
 
 #========== CHECK THE RESULT ==========
@@ -175,7 +208,10 @@ Write-Host "    Status: $($status.Response.Status)"
 
 switch ($status.Response.Status) {
     "Succeeded" { Write-Host "    Registration completed successfully" -ForegroundColor Green }
-    "Failed"    { Write-Warning "Registration failed - re-run this script. If it fails again, run Collect-ArcBootstrapSupportLogs" }
+    "Failed"    {
+        Write-Warning "Registration failed - re-run this script. If it fails again, run Collect-ArcBootstrapSupportLogs"
+        Show-TargetVersionHint $(try { $status | ConvertTo-Json -Depth 6 -Compress } catch { $status | Out-String })
+    }
     default     { Write-Host "    Still in progress (or updating) - re-run Get-ArcBootstrapStatus in a few minutes" -ForegroundColor Yellow }
 }
 

@@ -1,9 +1,10 @@
-﻿# Version: ALF Lab Builder 2.1.4
+﻿# Version: ALF Lab Builder 2.1.5
 # Runs one guest configuration step. A receipt records execution, not configuration verification.
 param(
     [Parameter(Mandatory = $true)][string]$ScriptPath,
     [Parameter(Mandatory = $true)][string]$ResultPath,
-    [string]$TargetSolutionVersionOverride = ''
+    [string]$TargetSolutionVersionOverride = '',
+    [switch]$NoTargetSolutionVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,10 +12,12 @@ $exitCode = 0
 try {
     $global:LASTEXITCODE = 0
     $stepParameters = @{}
-    if ($TargetSolutionVersionOverride) {
+    if ($TargetSolutionVersionOverride -or $NoTargetSolutionVersion) {
         if ([IO.Path]::GetFileName($ScriptPath) -ine '14.Node-ArcRegister.ps1') { throw 'A target-version override is only valid for the Arc registration step.' }
-        $stepParameters.TargetSolutionVersionOverride = $TargetSolutionVersionOverride
+        if ($TargetSolutionVersionOverride -and $NoTargetSolutionVersion) { throw 'Use either a target-version override or -NoTargetSolutionVersion, not both.' }
     }
+    if ($TargetSolutionVersionOverride) { $stepParameters.TargetSolutionVersionOverride = $TargetSolutionVersionOverride }
+    if ($NoTargetSolutionVersion) { $stepParameters.NoTargetSolutionVersion = $true }
     & $ScriptPath @stepParameters
     if ($LASTEXITCODE -ne 0) { throw "A native command returned exit code $LASTEXITCODE." }
 }

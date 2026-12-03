@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.1.4
+# Version: ALF Lab Builder 2.1.5
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -60,32 +60,75 @@ function Get-ALFGuestScriptConfig([string]$Folder, [string]$File, [string[]]$Nam
 function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
     $version = $Value.Trim()
     if ($version -and $version -notmatch '^[0-9]+(?:\.[0-9]+){3}$') {
-        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.50, or leave blank to use the delivered script default.'
+        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.57, or leave blank to use the delivered script default.'
     }
     return $version
 }
 
 #Target solution version drop-downs (Planning Console and Node Console); the boxes stay editable for other versions.
 #Supported releases copied from Microsoft Learn "Azure Local release information" - add newer ones at the top.
+#Only the newest revision of each release is listed: when Microsoft re-releases a build, Arc registration
+#rejects the older revision. Move a replaced revision to Get-ALFReplacedTargetSolutionVersions.
 function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
-    $choices = @('', '12.2611.1004.9', '12.2610.1004.55', '12.2610.1004.50', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
+    $choices = @('', '12.2611.1004.10', '12.2610.1004.57', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
     $Selected = $Selected.Trim()
     if ($Selected -and $Selected -notin $choices) { $choices += $Selected }
     return $choices
 }
 
-function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '') {
+#Revisions Microsoft replaced with a newer one ("Supersedes" on Microsoft Learn "Azure Local release information").
+#The Arc bootstrap rejects them: "Given TargetSolutionVersion : <version> is not valid."
+function Get-ALFReplacedTargetSolutionVersions {
+    return @{
+        '12.2611.1004.9'   = '12.2611.1004.10'
+        '12.2610.1004.55'  = '12.2610.1004.57'
+        '12.2610.1004.54'  = '12.2610.1004.57'
+        '12.2610.1004.50'  = '12.2610.1004.57'
+        '12.2610.1004.41'  = '12.2610.1004.57'
+        '12.2608.1003.8'   = '12.2608.1003.9'
+        '12.2607.1003.71'  = '12.2607.1003.73'
+        '12.2607.1003.69'  = '12.2607.1003.73'
+        '12.2605.1003.210' = '12.2605.1003.1003'
+    }
+}
+
+function Get-ALFTargetSolutionVersionReplacement([string]$Version = '') {
+    $Version = $Version.Trim()
+    $replaced = Get-ALFReplacedTargetSolutionVersions
+    if ($Version -and $replaced.ContainsKey($Version)) { return $replaced[$Version] }
+    return ''
+}
+
+function Get-ALFTargetSolutionVersionWarning([string]$Version = '') {
+    $Version = $Version.Trim()
+    $newer = Get-ALFTargetSolutionVersionReplacement $Version
+    if (-not $newer) { return '' }
+    return "$Version was replaced by $newer. Arc registration rejects it with 'Given TargetSolutionVersion : $Version is not valid'. Pick $newer (or no version, to choose from a list when Arc runs)."
+}
+
+function Get-ALFGuestArcTargetWarning([string]$Folder, [string]$TargetSolutionVersionOverride = '', [bool]$TargetSolutionVersionRemoved = $false) {
+    if ($TargetSolutionVersionRemoved) { return '' }
+    $override = ConvertTo-ALFGuestTargetVersion $TargetSolutionVersionOverride
+    if ($override) { return Get-ALFTargetSolutionVersionWarning $override }
+    $config = Get-ALFGuestScriptConfig $Folder '14.Node-ArcRegister.ps1' @('TargetSolutionVersion')
+    return Get-ALFTargetSolutionVersionWarning $config.TargetSolutionVersion
+}
+
+function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '', [bool]$TargetSolutionVersionRemoved = $false) {
     $config = Get-ALFGuestScriptConfig $Folder '14.Node-ArcRegister.ps1' @('Tenant', 'Subscription', 'RG', 'Region', 'TargetSolutionVersion')
     $override = ConvertTo-ALFGuestTargetVersion $TargetSolutionVersionOverride
-    $version = if ($override) { "$override (node override)" } elseif ($config.TargetSolutionVersion) { $config.TargetSolutionVersion } else { '(Choose when the script runs)' }
-    return @(
+    $version = if ($TargetSolutionVersionRemoved) { '(removed on this node - choose when the script runs)' } elseif ($override) { "$override (node override)" } elseif ($config.TargetSolutionVersion) { $config.TargetSolutionVersion } else { '(Choose when the script runs)' }
+    $lines = @(
         "Machine:         $env:COMPUTERNAME"
         "Tenant ID:       $($config.Tenant)"
         "Subscription ID: $($config.Subscription)"
         "Resource group:  $($config.RG)"
         "Region:          $($config.Region)"
         "Target version:  $version"
-    ) -join "`r`n"
+    )
+    $warning = if ($TargetSolutionVersionRemoved) { '' } else { Get-ALFTargetSolutionVersionWarning $(if ($override) { $override } else { $config.TargetSolutionVersion }) }
+    if ($warning) { $lines += "WARNING: $warning" }
+    return $lines -join "`r`n"
 }
 
 function Get-ALFGuestTimeStatus {
@@ -321,7 +364,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'
