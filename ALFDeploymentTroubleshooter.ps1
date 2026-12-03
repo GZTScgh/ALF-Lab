@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.6
+# Version: ALF Lab Builder 2.1.7
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.6'
+$ALFVersion = '2.1.7'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2106Node2 -> AzL2106Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2107Node2 -> AzL2107Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -123,9 +123,36 @@ function Get-ALFRemotingHint([string]$Message, [string]$LocalAdmin, [string]$Dom
     return 'Check that the node is running, then test WinRM from here with: Test-WSMan <node IP>'
 }
 
+#Succeeded only when the newest CloudDeployment log reports Success for the whole deployment, then that the CloudDeployment action plan completed, and nothing ran after it.
+function Get-ALFDeploymentOutcome($Snapshot) {
+    $result = [ordered]@{ Succeeded = $false; Line = '' }
+    if (-not $Snapshot -or -not $Snapshot.LogsFound) { return [pscustomobject]$result }
+    $lines = @($Snapshot.Markers | Where-Object { $_ } | ForEach-Object { "$_" })
+    if (-not $lines.Count -and $Snapshot.Tail) { $lines = @("$($Snapshot.Tail)" -split "`r?`n" | Where-Object { $_ }) }
+    $done = -1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match "(?i)Action plan 'CloudDeployment' completed(\.|\s*$)") { $done = $i; break }
+    }
+    if ($done -lt 0) { return [pscustomobject]$result }
+    $status = ''
+    for ($i = 0; $i -lt $done; $i++) {
+        $match = [regex]::Match($lines[$i], "(?i)Status of ('FullCloudDeployment'|step '0 - Deploy[^']*') is '([^']+)'")
+        if ($match.Success) { $status = $match.Groups[2].Value }
+    }
+    if ($status -ne 'Success') { return [pscustomobject]$result }
+    for ($i = $done + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match "(?i)Status of .+ is '(?!Success')" -or $lines[$i] -match '(?i)action plan .*(start|fail|error)') { return [pscustomobject]$result }
+    }
+    $line = $lines[$done].Trim()
+    if ($line.Length -gt 160) { $line = $line.Substring(0, 157) + '...' }
+    $result.Succeeded = $true
+    $result.Line = $line
+    return [pscustomobject]$result
+}
+
 #Decides whether the deployment looks alive from two snapshots of the same node.
 function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
-    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; Reason = ''; Advice = ''; AgeMinutes = $null }
+    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; Reason = ''; Advice = ''; AgeMinutes = $null; Completed = $false }
     if (-not $Snapshot) {
         $result.Reason = 'No information from the node yet.'
         $result.Advice = 'Pick a node and click "Connect and check".'
@@ -143,7 +170,14 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
         if ($Previous -and $Previous.LogsFound -and "$($Previous.Computer)" -eq "$($Snapshot.Computer)") {
             if ([long]$Snapshot.LatestWriteTicks -gt [long]$Previous.LatestWriteTicks -or [long]$Snapshot.TotalLength -gt [long]$Previous.TotalLength) { $grew = $true }
         }
-        if ($grew -or $age -le 10) {
+        if ((Get-ALFDeploymentOutcome $Snapshot).Succeeded) {
+            $result.State = 'Deployment completed'
+            $result.Color = '#D35400'
+            $result.Completed = $true
+            $result.Reason = "The newest deployment log says the deployment finished with Success (last write $age minutes ago). The logs stay quiet now because there is nothing left to do."
+            $result.Advice = 'Confirm Succeeded on the Deployments page of the Azure Local instance in the Azure portal. You can turn off "Check every 60 seconds".'
+        }
+        elseif ($grew -or $age -le 10) {
             $result.State = 'Progressing'
             $result.Color = '#107C10'
             $result.Reason = if ($grew) { "The logs changed since the last check. Newest write: $age minutes ago." } else { "The newest deployment log was written $age minutes ago." }
@@ -162,10 +196,16 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
             $result.Advice = 'Look at the deployment in the Azure portal first. Succeeded: quiet logs are expected. Failed: read the end of the newest file and the errors. Still in progress: run the guided checks (orchestrator service, scheduled task, failure scan).'
         }
     }
-    if ($null -ne $Snapshot.UptimeMinutes -and "$($Snapshot.UptimeMinutes)" -ne '' -and [double]$Snapshot.UptimeMinutes -le 20) {
+    if (-not $result.Completed -and $null -ne $Snapshot.UptimeMinutes -and "$($Snapshot.UptimeMinutes)" -ne '' -and [double]$Snapshot.UptimeMinutes -le 20) {
         $result.Reason += " The node restarted $($Snapshot.UptimeMinutes) minutes ago; deployments restart nodes, so give it time."
     }
     return [pscustomobject]$result
+}
+
+#The whole window turns orange once the deployment has completed successfully.
+function Get-ALFWindowColors($Verdict) {
+    if ($Verdict -and $Verdict.Completed) { return [pscustomobject]@{ Window = '#F7941D'; Tabs = '#FFE0C2' } }
+    return [pscustomobject]@{ Window = '#F3F3F3'; Tabs = '' }
 }
 
 #Reads the Add-Check entries of AzureLocal-DeploymentTroubleshooter.ps1 without running that script.
@@ -223,6 +263,8 @@ function Format-ALFSnapshotSummary($Snapshot) {
     $lines.Add("Last restart: $($Snapshot.BootTime) (up $($Snapshot.UptimeMinutes) minutes)    Domain: $domain")
     if ($Snapshot.LogsFound) {
         $lines.Add(('Deployment logs (C:\CloudDeployment\Logs): {0} files, {1:N1} MB, newest write {2} ({3} minutes ago)' -f $Snapshot.FileCount, ([double]$Snapshot.TotalLength / 1MB), $Snapshot.LatestWrite, $Snapshot.AgeMinutes))
+        $outcome = Get-ALFDeploymentOutcome $Snapshot
+        if ($outcome.Succeeded) { $lines.Add("Deployment result in the log: Succeeded ($($outcome.Line))") }
     }
     else { $lines.Add('Deployment logs: C:\CloudDeployment\Logs was not found or is empty on this node.') }
     if ($Snapshot.MasLogsTime) { $lines.Add("C:\MASLogs: newest write $($Snapshot.MasLogsTime) ($($Snapshot.MasLogsAgeMinutes) minutes ago)") }
@@ -309,6 +351,16 @@ IS IT PROGRESSING OR STALLED?
    If it really stopped: find the first real error (Guided checks tab, failure scan), fix the
    cause, then resume (retry) the deployment from the Azure portal.
 
+HOW A FINISHED DEPLOYMENT LOOKS
+   When the deployment succeeds, the newest CloudDeployment*.log ends with lines like:
+       Action: Status of 'FullCloudDeployment' is 'Success'.
+       Step: Status of step '0 - Deploy Azure Stack HCI' is 'Success'.
+       Action plan execution completed for action plan 'CloudDeployment'.
+       Action: Action plan 'CloudDeployment' completed.
+   After that the logs stay quiet for good, because there is nothing left to do. Monitor
+   progress then turns the window orange and shows "Deployment completed" instead of
+   "Possibly stalled". Confirm Succeeded on the Deployments page in the Azure portal.
+
 CLOCK AND TIME SYNC
    Azure sign-in, Arc registration and certificates fail when a node clock is off by more than
    a few minutes. Guided checks > Node context > "Time synchronization (w32tm)" shows the time
@@ -362,7 +414,10 @@ try {
             $tailFile = $sorted | Where-Object { $_.Name -like 'CloudDeployment*' } | Select-Object -First 1
             if (-not $tailFile) { $tailFile = $newest }
             $r.TailFile = $tailFile.FullName
-            $r.Tail = (@(Get-Content -LiteralPath $tailFile.FullName -Tail 60 -ErrorAction Stop) -join "`r`n")
+            # [string[]] drops the PSPath properties Get-Content adds, so the lines serialize as plain text.
+            $end = [string[]]@(Get-Content -LiteralPath $tailFile.FullName -Tail 400 -ErrorAction Stop)
+            $r.Tail = (@($end | Select-Object -Last 60) -join "`r`n")
+            $r.Markers = @($end | Where-Object { $_ -match "(?i)action plan '|status of " } | Select-Object -Last 30)
         }
     }
 }
@@ -649,12 +704,20 @@ function Start-TsJob([string]$Kind, [string]$Target, [string]$ScriptText, [objec
 }
 function Start-TsSnapshot { Start-TsJob 'Snapshot' (Get-TsTarget) $SnapshotScript $null '' }
 
+function Set-TsWindowColors($Verdict) {
+    $colors = Get-ALFWindowColors $Verdict
+    $window.Background = $Brush.ConvertFromString($colors.Window)
+    if ($colors.Tabs) { $ui.tabs.Background = $Brush.ConvertFromString($colors.Tabs) }
+    else { $ui.tabs.ClearValue([Windows.Controls.Control]::BackgroundProperty) }
+}
+
 function Show-TsSnapshot($Snapshot, [string]$Target) {
     $previous = if ($script:LastTarget -eq $Target) { $script:LastSnapshot } else { $null }
     $verdict = Get-ALFDeploymentVerdict $Snapshot $previous
     $script:LastSnapshot = $Snapshot
     $script:LastTarget = $Target
     $script:LastVerdict = $verdict
+    Set-TsWindowColors $verdict
     $ui.borderVerdict.Background = $Brush.ConvertFromString($verdict.Color)
     $ui.txtVerdict.Text = $verdict.State
     $ui.txtReason.Text = $verdict.Reason
@@ -681,6 +744,7 @@ function Complete-TsJob($Job, $Result) {
         $hint = Get-ALFRemotingHint $message $LocalAdmin $DomainName
         $text = "Could not reach $($Job.Target):`r`n$message`r`n`r`nWhat to try: $hint"
         if ($Job.Kind -eq 'Snapshot') {
+            Set-TsWindowColors $null
             $ui.borderVerdict.Background = $Brush.ConvertFromString('#605E5C')
             $ui.txtVerdict.Text = 'Could not connect'
             $ui.txtReason.Text = $message

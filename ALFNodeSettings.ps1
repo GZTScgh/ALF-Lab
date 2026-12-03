@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.1.6
+﻿# Version: ALF Lab Builder 2.1.7
 # Shared host-only node selection, Azure Local image and Hyper-V capability helpers; never edits the Planning Console plan.
 
 #The Azure Local image release is the YYMM number from the Planning Console (2608 = the August 2026 release).
@@ -120,7 +120,7 @@ function Test-ALFNodeNames([string[]]$Names) {
 }
 
 #Suggests a name for an added node: the last name with its trailing number increased
-#(AzL2106Node2 -> AzL2106Node3), skipping names already in the list and staying within 15 characters.
+#(AzL2107Node2 -> AzL2107Node3), skipping names already in the list and staying within 15 characters.
 function Get-ALFNextNodeName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -141,7 +141,7 @@ function Join-ALFNodeNames([string[]]$Names) {
 }
 
 #The planned node names for the Planning Console's Number of Azure Local nodes (2-16):
-#NodeName1/NodeName2, then suggested names (AzL2106Node3, ...). Unfilled templates pass through unchanged.
+#NodeName1/NodeName2, then suggested names (AzL2107Node3, ...). Unfilled templates pass through unchanged.
 function Get-ALFPlannedNodeNames([string[]]$Names, [string]$Count) {
     if ("$($Names -join '')$Count" -match '\{\{') { return $Names }
     if ($Count -notmatch '^([2-9]|1[0-6])$') {

@@ -98,6 +98,44 @@ $v = Get-ALFDeploymentVerdict (New-Snap 45 -Uptime 5) $null
 Assert ($v.Reason -match 'restarted 5 minutes ago') 'A recent node restart is mentioned.'
 $v = Get-ALFDeploymentVerdict (New-Snap 5 -Uptime $null) $null
 Assert ($v.Reason -notmatch 'restarted') 'An unknown uptime adds no restart note.'
+Assert ((Get-ALFWindowColors $v).Window -eq '#F3F3F3' -and -not (Get-ALFWindowColors $v).Tabs -and (Get-ALFWindowColors $null).Window -eq '#F3F3F3') 'The window keeps its normal colors until the deployment has completed.'
+
+# A finished deployment: the end of the newest CloudDeployment log reports Success
+$doneLines = @(
+    "Action: Status of 'FullCloudDeployment' is 'Success'.",
+    "Task: Status of action 'CustomAction' of role 'Cloud' is 'Success'.",
+    "Step: Status of step '0 - Deploy Azure Stack HCI' is 'Success'.",
+    "Action plan execution completed for action plan 'CloudDeployment'.",
+    "Action: Action plan 'CloudDeployment' completed.")
+function New-DoneSnap([double]$Age, [string[]]$Markers, [string]$Tail = '', $Uptime = 600) {
+    $snap = New-Snap $Age -Uptime $Uptime
+    $snap | Add-Member -NotePropertyName Markers -NotePropertyValue $Markers
+    $snap | Add-Member -NotePropertyName Tail -NotePropertyValue $Tail
+    $snap
+}
+$done = New-DoneSnap 300 $doneLines -Uptime 5
+$v = Get-ALFDeploymentVerdict $done $done
+Assert ($v.State -eq 'Deployment completed' -and $v.Color -eq '#D35400' -and $v.Completed -and $v.Advice -match 'Azure portal' -and $v.Reason -notmatch 'restarted') 'A log that ends with the deployment reporting Success means Deployment completed (orange), however long the logs have been quiet.'
+$colors = Get-ALFWindowColors $v
+Assert ($colors.Window -eq '#F7941D' -and $colors.Tabs -eq '#FFE0C2') 'A completed deployment turns the window orange.'
+Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 300 @() ("Starting`r`n" + ($doneLines -join "`r`n"))) $null).State -eq 'Deployment completed') 'Without markers the end of the log is read instead.'
+Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 2 $doneLines) $null).State -eq 'Deployment completed') 'Success wins over Progressing while the last lines are still fresh.'
+Assert ((Format-ALFSnapshotSummary $done).Contains("Deployment result in the log: Succeeded (Action: Action plan 'CloudDeployment' completed.)") -and -not (Format-ALFSnapshotSummary (New-Snap 95)).Contains('Deployment result')) 'The summary and the report quote the success line.'
+$notDone = @(
+    @("Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Error'.", "Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Status of 'FullCloudDeployment' is 'Error'.", "Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action plan execution completed for action plan 'CloudDeployment'."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Action plan 'CloudDeployment' completed with errors."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Action plan 'CloudDeploymentValidation' completed."),
+    ($doneLines + "Step: Status of step '1 - Update' is 'InProgress'."),
+    ($doneLines + "Action: Action plan 'AddNode' started."))
+foreach ($markers in $notDone) {
+    $v = Get-ALFDeploymentVerdict (New-DoneSnap 95 $markers) $null
+    Assert ($v.State -eq 'Possibly stalled' -and -not $v.Completed -and -not (Get-ALFDeploymentOutcome (New-DoneSnap 95 $markers)).Succeeded) "Not a completed deployment: $($markers -join ' | ')"
+}
+$noLogs = [pscustomobject]@{ Computer = 'AZL2103NODE2'; LogsFound = $false; Markers = $doneLines }
+Assert (-not (Get-ALFDeploymentOutcome $noLogs).Succeeded -and -not (Get-ALFDeploymentOutcome $null).Succeeded) 'Without deployment logs there is no result.'
 
 # Guided checks from the real script and the read-only guard
 $checks = @(Get-ALFTroubleshooterCatalog (Join-Path $root 'AzureLocal-DeploymentTroubleshooter.ps1'))
@@ -125,7 +163,18 @@ $json = & ([scriptblock]::Create($SnapshotScript))
 $snapshot = "$json" | ConvertFrom-Json
 Assert ($snapshot.Computer -eq $env:COMPUTERNAME -and $snapshot.LogRoot -eq 'C:\CloudDeployment\Logs' -and $snapshot.NodeTime -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$' -and $null -ne $snapshot.LogsFound) 'The node snapshot returns one JSON object with the node clock and the log folder.'
 $verdict = Get-ALFDeploymentVerdict $snapshot $null
-Assert ($verdict.State -in 'Not started on this node', 'Progressing', 'Quiet - keep watching', 'Possibly stalled') 'A real snapshot gives a verdict.'
+Assert ($verdict.State -in 'Not started on this node', 'Progressing', 'Quiet - keep watching', 'Possibly stalled', 'Deployment completed') 'A real snapshot gives a verdict.'
+$fakeRoot = Join-Path ([IO.Path]::GetTempPath()) ("ALFTsLogs-" + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $fakeRoot | Out-Null
+    $logLines = @(1..150 | ForEach-Object { "Task: Status of step '$_' is 'InProgress'." }) + $doneLines + @(1..80 | ForEach-Object { "Writing summary line $_" })
+    [IO.File]::WriteAllLines((Join-Path $fakeRoot 'CloudDeployment.2026-12-03.12-25-13.0.log'), [string[]]$logLines)
+    $fakeJson = & ([scriptblock]::Create($SnapshotScript.Replace("'C:\CloudDeployment\Logs'", "'$fakeRoot'")))
+    $fake = "$fakeJson" | ConvertFrom-Json
+    Assert ($fake.LogsFound -and @($fake.Tail -split "`r`n").Count -eq 60 -and $fake.Tail -notmatch 'FullCloudDeployment' -and @($fake.Markers).Count -eq 30 -and @($fake.Markers)[-1] -eq $doneLines[-1]) 'The node snapshot keeps the last 60 lines and the last 30 status lines of the newest CloudDeployment log.'
+    Assert ((Get-ALFDeploymentVerdict $fake $null).State -eq 'Deployment completed') 'A success that already scrolled out of the last 60 lines is still recognized.'
+}
+finally { Remove-Item -LiteralPath $fakeRoot -Recurse -Force -ErrorAction SilentlyContinue }
 $summary = Format-ALFSnapshotSummary $snapshot
 Assert ($summary.Contains("Node: $env:COMPUTERNAME") -and $summary -match 'LCMController service:' -and (Format-ALFSnapshotSummary $null) -eq 'No information yet.') 'The summary describes the node, its logs and the orchestrator.'
 $report = Format-ALFSnapshotReport ([pscustomobject]@{ Computer = 'AZL2103NODE1'; LogsFound = $true; FileCount = 3; TotalLength = 2MB; LatestWrite = '2025-01-01 10:00:00'; AgeMinutes = 2; PartOfDomain = $false; LcmService = 'Running'; TaskState = 'Running'; Files = @([pscustomobject]@{ When = '2025-01-01 10:00:00'; SizeKB = 12.5; Name = 'CloudDeployment_1.log' }); TailFile = 'C:\CloudDeployment\Logs\CloudDeployment_1.log'; Tail = 'Step 5 started'; StampInfo = @('DeploymentId = 1') }) (New-Snap 2 | ForEach-Object { Get-ALFDeploymentVerdict $_ $null }) '192.168.44.51'
@@ -134,7 +183,7 @@ Assert ($report.StartsWith("ALF Lab Builder $ALFVersion - Azure Local deployment
 # Where are the logs?
 $guide = Get-ALFLogGuide $nodes 'Loc2admin'
 Assert ($guide.Contains('AzL2103Node1 - 192.168.44.51') -and $guide.Contains('as Loc2admin') -and $guide -notmatch '\[SEED\]|\[ADMIN\]') 'The log guide names the seed node and the local admin from the plan.'
-foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page', 'w32tm /monitor', 'Time synchronization (w32tm)') {
+foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page', 'w32tm /monitor', 'Time synchronization (w32tm)', 'HOW A FINISHED DEPLOYMENT LOOKS', "Action plan 'CloudDeployment' completed.", 'Deployment completed') {
     Assert ($guide.Contains($location)) "The log guide explains $location."
 }
 $blank = Get-ALFLogGuide @() '{{LocalAdminName}}'
