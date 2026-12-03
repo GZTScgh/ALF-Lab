@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.1.7
+# Version: ALF Lab Builder 2.1.8
 # Display changes are optional and apply only to the current desktop session.
 
 $ALFDisplayNativeSource = @'

@@ -1,5 +1,5 @@
 ﻿ALF Lab Builder
-Version 2.1.7
+Version 2.1.8
 Development baseline 2026-11-16
-Bundled cluster identifier: 2107 (version 2.1.7); students choose their own four digits and click Apply identifier.
-Lab build guide: ALF-Lab-Build-Guide-v1.0.24.docx (source guide; 2.1.7 update pending)
+Bundled cluster identifier: 2108 (version 2.1.8); students choose their own four digits and click Apply identifier.
+Lab build guide: ALF-Lab-Build-Guide-v1.0.24.docx (source guide; 2.1.8 update pending)

@@ -3,6 +3,10 @@
 The version goes up with every change. It's shown at the top of the Lab Builder window,
 in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
+## 2.1.8
+- ADM1 deployment troubleshooter: realigned the **Monitor progress** status colors. **Progressing** is now light green (`#90EE90`) with dark green text, because white text is hard to read on light green. **Deployment completed** is now dark green (`#107C10`, the old Progressing color) with white text, and the whole window turns green (`#6BBF59`, pale green tabs) instead of orange. Gray (not checked, could not connect, not started on this node), amber **Quiet - keep watching** and red **Possibly stalled** are unchanged. **Where are the logs?** now says the window turns green.
+- Bundled cluster identifier 2108; retain same-role v2.1.7 progress and node overrides.
+
 ## 2.1.7
 - ADM1 deployment troubleshooter: **Monitor progress** now recognizes a deployment that has finished successfully. When the newest `CloudDeployment*.log` reports `Status of 'FullCloudDeployment' is 'Success'` (or `Status of step '0 - Deploy Azure Stack HCI' is 'Success'`) and then `Action plan 'CloudDeployment' completed.`, the verdict becomes orange **Deployment completed** and the whole window turns orange, instead of amber **Quiet - keep watching** or red **Possibly stalled** while the logs stay quiet for good. The verdict says to confirm Succeeded on the Deployments page in the Azure portal and that **Check every 60 seconds** can be turned off. The summary and saved report quote the success line. A non-Success status, `completed with errors`, a validation-only action plan or anything that starts after it keeps the normal verdict. The window returns to its normal colors when another node is checked or the connection fails.
 - The node snapshot now reads the last 400 lines of the newest CloudDeployment log and keeps the last 30 status lines, so the success is still found after summary lines have pushed it out of the last 60 lines shown. It still only reads.

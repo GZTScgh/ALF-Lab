@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.7
+# Version: ALF Lab Builder 2.1.8
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.7'
+$ALFVersion = '2.1.8'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2107Node2 -> AzL2107Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2108Node2 -> AzL2108Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -152,7 +152,7 @@ function Get-ALFDeploymentOutcome($Snapshot) {
 
 #Decides whether the deployment looks alive from two snapshots of the same node.
 function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
-    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; Reason = ''; Advice = ''; AgeMinutes = $null; Completed = $false }
+    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; TextColor = '#FFFFFF'; Reason = ''; Advice = ''; AgeMinutes = $null; Completed = $false }
     if (-not $Snapshot) {
         $result.Reason = 'No information from the node yet.'
         $result.Advice = 'Pick a node and click "Connect and check".'
@@ -172,14 +172,16 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
         }
         if ((Get-ALFDeploymentOutcome $Snapshot).Succeeded) {
             $result.State = 'Deployment completed'
-            $result.Color = '#D35400'
+            $result.Color = '#107C10'
             $result.Completed = $true
             $result.Reason = "The newest deployment log says the deployment finished with Success (last write $age minutes ago). The logs stay quiet now because there is nothing left to do."
             $result.Advice = 'Confirm Succeeded on the Deployments page of the Azure Local instance in the Azure portal. You can turn off "Check every 60 seconds".'
         }
         elseif ($grew -or $age -le 10) {
             $result.State = 'Progressing'
-            $result.Color = '#107C10'
+            # Light green needs dark text to stay readable.
+            $result.Color = '#90EE90'
+            $result.TextColor = '#0B3D0B'
             $result.Reason = if ($grew) { "The logs changed since the last check. Newest write: $age minutes ago." } else { "The newest deployment log was written $age minutes ago." }
             $result.Advice = 'Nothing to do. Turn on auto-refresh or check again in a few minutes.'
         }
@@ -202,9 +204,9 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
     return [pscustomobject]$result
 }
 
-#The whole window turns orange once the deployment has completed successfully.
+#The whole window turns green once the deployment has completed successfully.
 function Get-ALFWindowColors($Verdict) {
-    if ($Verdict -and $Verdict.Completed) { return [pscustomobject]@{ Window = '#F7941D'; Tabs = '#FFE0C2' } }
+    if ($Verdict -and $Verdict.Completed) { return [pscustomobject]@{ Window = '#6BBF59'; Tabs = '#DFF6DD' } }
     return [pscustomobject]@{ Window = '#F3F3F3'; Tabs = '' }
 }
 
@@ -358,7 +360,7 @@ HOW A FINISHED DEPLOYMENT LOOKS
        Action plan execution completed for action plan 'CloudDeployment'.
        Action: Action plan 'CloudDeployment' completed.
    After that the logs stay quiet for good, because there is nothing left to do. Monitor
-   progress then turns the window orange and shows "Deployment completed" instead of
+   progress then turns the window green and shows "Deployment completed" instead of
    "Possibly stalled". Confirm Succeeded on the Deployments page in the Azure portal.
 
 CLOCK AND TIME SYNC
@@ -711,6 +713,14 @@ function Set-TsWindowColors($Verdict) {
     else { $ui.tabs.ClearValue([Windows.Controls.Control]::BackgroundProperty) }
 }
 
+function Set-TsVerdictColors([string]$Back, [string]$Text) {
+    $foreground = $Brush.ConvertFromString($Text)
+    $ui.borderVerdict.Background = $Brush.ConvertFromString($Back)
+    $ui.txtVerdict.Foreground = $foreground
+    $ui.txtReason.Foreground = $foreground
+    $ui.txtAdvice.Foreground = $foreground
+}
+
 function Show-TsSnapshot($Snapshot, [string]$Target) {
     $previous = if ($script:LastTarget -eq $Target) { $script:LastSnapshot } else { $null }
     $verdict = Get-ALFDeploymentVerdict $Snapshot $previous
@@ -718,7 +728,7 @@ function Show-TsSnapshot($Snapshot, [string]$Target) {
     $script:LastTarget = $Target
     $script:LastVerdict = $verdict
     Set-TsWindowColors $verdict
-    $ui.borderVerdict.Background = $Brush.ConvertFromString($verdict.Color)
+    Set-TsVerdictColors $verdict.Color $verdict.TextColor
     $ui.txtVerdict.Text = $verdict.State
     $ui.txtReason.Text = $verdict.Reason
     $ui.txtAdvice.Text = $verdict.Advice
@@ -745,7 +755,7 @@ function Complete-TsJob($Job, $Result) {
         $text = "Could not reach $($Job.Target):`r`n$message`r`n`r`nWhat to try: $hint"
         if ($Job.Kind -eq 'Snapshot') {
             Set-TsWindowColors $null
-            $ui.borderVerdict.Background = $Brush.ConvertFromString('#605E5C')
+            Set-TsVerdictColors '#605E5C' '#FFFFFF'
             $ui.txtVerdict.Text = 'Could not connect'
             $ui.txtReason.Text = $message
             $ui.txtAdvice.Text = $hint

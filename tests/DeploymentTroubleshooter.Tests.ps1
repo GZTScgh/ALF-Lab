@@ -79,7 +79,7 @@ Assert ($v.State -eq 'Unknown' -and $v.Advice -match 'Connect and check') 'Witho
 $v = Get-ALFDeploymentVerdict ([pscustomobject]@{ Computer = 'AZL2103NODE2'; LogsFound = $false; UptimeMinutes = 600 }) $null
 Assert ($v.State -eq 'Not started on this node' -and $v.Reason.Contains('AZL2103NODE2') -and $v.Advice -match 'seed node') 'A node without deployment logs points to the seed node.'
 $v = Get-ALFDeploymentVerdict (New-Snap 5) $null
-Assert ($v.State -eq 'Progressing' -and $v.Color -eq '#107C10' -and $v.AgeMinutes -eq 5) 'Logs written in the last 10 minutes mean Progressing (green).'
+Assert ($v.State -eq 'Progressing' -and $v.Color -eq '#90EE90' -and $v.TextColor -eq '#0B3D0B' -and $v.AgeMinutes -eq 5) 'Logs written in the last 10 minutes mean Progressing (light green with dark text).'
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Ticks 200) (New-Snap 50 -Ticks 100)
 Assert ($v.State -eq 'Progressing' -and $v.Reason -match 'changed since the last check') 'Logs that changed since the last check mean Progressing.'
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Length 2000) (New-Snap 45)
@@ -87,7 +87,7 @@ Assert ($v.State -eq 'Progressing') 'Logs that grew since the last check mean Pr
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Ticks 200) (New-Snap 45 -Computer 'AZL2103NODE2')
 Assert ($v.State -eq 'Possibly stalled') 'A check of another node is not compared.'
 $v = Get-ALFDeploymentVerdict (New-Snap 20) $null
-Assert ($v.State -eq 'Quiet - keep watching' -and $v.Color -eq '#8A6100') 'Up to 30 quiet minutes means keep watching (amber).'
+Assert ($v.State -eq 'Quiet - keep watching' -and $v.Color -eq '#8A6100' -and $v.TextColor -eq '#FFFFFF') 'Up to 30 quiet minutes means keep watching (amber with white text).'
 $v = Get-ALFDeploymentVerdict (New-Snap 80 'Running') $null
 Assert ($v.State -eq 'Quiet - keep watching') 'Up to 90 quiet minutes is still Quiet while the deployment task runs.'
 $v = Get-ALFDeploymentVerdict (New-Snap 95 'Running') $null
@@ -115,9 +115,9 @@ function New-DoneSnap([double]$Age, [string[]]$Markers, [string]$Tail = '', $Upt
 }
 $done = New-DoneSnap 300 $doneLines -Uptime 5
 $v = Get-ALFDeploymentVerdict $done $done
-Assert ($v.State -eq 'Deployment completed' -and $v.Color -eq '#D35400' -and $v.Completed -and $v.Advice -match 'Azure portal' -and $v.Reason -notmatch 'restarted') 'A log that ends with the deployment reporting Success means Deployment completed (orange), however long the logs have been quiet.'
+Assert ($v.State -eq 'Deployment completed' -and $v.Color -eq '#107C10' -and $v.TextColor -eq '#FFFFFF' -and $v.Completed -and $v.Advice -match 'Azure portal' -and $v.Reason -notmatch 'restarted') 'A log that ends with the deployment reporting Success means Deployment completed (dark green with white text), however long the logs have been quiet.'
 $colors = Get-ALFWindowColors $v
-Assert ($colors.Window -eq '#F7941D' -and $colors.Tabs -eq '#FFE0C2') 'A completed deployment turns the window orange.'
+Assert ($colors.Window -eq '#6BBF59' -and $colors.Tabs -eq '#DFF6DD') 'A completed deployment turns the window green.'
 Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 300 @() ("Starting`r`n" + ($doneLines -join "`r`n"))) $null).State -eq 'Deployment completed') 'Without markers the end of the log is read instead.'
 Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 2 $doneLines) $null).State -eq 'Deployment completed') 'Success wins over Progressing while the last lines are still fresh.'
 Assert ((Format-ALFSnapshotSummary $done).Contains("Deployment result in the log: Succeeded (Action: Action plan 'CloudDeployment' completed.)") -and -not (Format-ALFSnapshotSummary (New-Snap 95)).Contains('Deployment result')) 'The summary and the report quote the success line.'
