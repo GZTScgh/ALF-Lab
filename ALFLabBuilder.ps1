@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.8   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.9   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,7 +23,7 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.1.8"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.1.9"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
@@ -714,7 +714,8 @@ function Update-LabSizingStatus {
         $row = $items | Where-Object Key -eq $field.Key | Select-Object -First 1
         if ($row) {
             $number = 0
-            $row.Status = if ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $field.Minimum) { 'OK' } else { 'Invalid sizing' }
+            $row.Status = if (-not ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $field.Minimum)) { 'Invalid sizing' }
+                elseif ($field.Recommended -and $number -lt $field.Recommended) { 'Below recommended' } else { 'OK' }
             $row.Hint = $field.Detail
         }
     }

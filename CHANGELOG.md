@@ -3,6 +3,11 @@
 The version goes up with every change. It's shown at the top of the Lab Builder window,
 in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
+## 2.1.9
+- Planning Console: **Each Azure Local node RAM** is now *recommended* 36 GB instead of a hard minimum. A lower value is allowed for testing: the row shows **Below recommended**, the live sizing summary turns amber with a *below the recommended 36 GB* warning, and **Check values**, saving, host-command copying and rollout are no longer blocked. Below 32 GB the warning also says this is under Microsoft's documented Azure Local minimum of 32 GB per machine. Script 10 shows the same warning when it creates the node VMs. RAM must still be a positive whole number and fit the SuperHost budget.
+- The row label is now *Each Azure Local node RAM (GB, recommended 36)*. Plans saved by older versions get the new label and help text when loaded and keep their RAM value.
+- Bundled cluster identifier 2109; retain same-role v2.1.8 progress and node overrides.
+
 ## 2.1.8
 - ADM1 deployment troubleshooter: realigned the **Monitor progress** status colors. **Progressing** is now light green (`#90EE90`) with dark green text, because white text is hard to read on light green. **Deployment completed** is now dark green (`#107C10`, the old Progressing color) with white text, and the whole window turns green (`#6BBF59`, pale green tabs) instead of orange. Gray (not checked, could not connect, not started on this node), amber **Quiet - keep watching** and red **Possibly stalled** are unchanged. **Where are the logs?** now says the window turns green.
 - Bundled cluster identifier 2108; retain same-role v2.1.7 progress and node overrides.

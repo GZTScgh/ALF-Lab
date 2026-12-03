@@ -26,10 +26,17 @@ Assert ((Test-ALFLabSizing $leanNodes).GuestVcpus -eq 36) 'Nodes may use every v
 foreach ($case in @(
     @('HostAvailableVcpus','11'),  @('HostMemoryGB','95'), @('HostMemoryReserveGB','0'),
     @('DCVcpus','1'), @('DCMemoryGB','1'), @('AdminVcpus','1'), @('AdminMemoryGB','3'),
-    @('NodeVcpus','11'), @('NodeMemoryGB','35'), @('NodeVcpus','21')
+    @('NodeVcpus','11'), @('NodeMemoryGB','0'), @('NodeMemoryGB',''), @('NodeVcpus','21')
 )) {
     $bad = $values.Clone(); $bad[$case[0]] = $case[1]
     Assert-Throws { Test-ALFLabSizing $bad } 'Reject sizes below the lab minimum or a single guest exceeding host CPUs.'
+}
+Assert ($budget.Warning -notmatch 'node RAM') 'The recommended 36 GB node RAM gives no node-RAM warning.'
+foreach ($ram in '35', '32', '24') {
+    $leanRam = $values.Clone(); $leanRam.NodeMemoryGB = $ram
+    $leanRamBudget = Test-ALFLabSizing $leanRam
+    $underMicrosoft = $leanRamBudget.Warning -match 'Microsoft documents as the Azure Local minimum'
+    Assert ($leanRamBudget.GuestMemoryGB -eq (6 + 2 * [int]$ram) -and $leanRamBudget.Warning -match "$ram GB node RAM is below the recommended 36 GB" -and $underMicrosoft -eq ([int]$ram -lt 32)) "$ram GB node RAM is allowed with a warning; only below 32 GB cites Microsoft's minimum."
 }
 foreach ($text in '', '-2', '12.5', '9999999999999999999999') {
     $bad = $values.Clone(); $bad.NodeVcpus = $text
@@ -89,6 +96,15 @@ Assert (($plan.Values | Where-Object Key -eq 'NodeVcpus').Value -eq '12' -and ($
 ($plan.Values | Where-Object Key -eq 'DCMemoryGB').Value = '8'
 Initialize-ALFGuestSizingPlan $plan
 Assert ($plan.Values.Count -eq 10 -and ($plan.Values | Where-Object Key -eq 'DCMemoryGB').Value -eq '8' -and $plan.ClusterIdentifier -eq '3222') 'Repeated migration must not duplicate fields, change selected sizes or retarget names.'
+$nodeRamField = Get-ALFGuestSizingFields | Where-Object { $_.Key -eq 'NodeMemoryGB' }
+$oldRamText = 'Static RAM assigned equally to each node. Minimum 36 GB each. The plan budgets this value once per node.'
+$ramPlan = [pscustomobject]@{ Values = @(
+    [pscustomobject]@{ Key = 'NodeMemoryGB'; Label = 'Each Azure Local node RAM (GB, min 36)'; Value = '48'; Description = $oldRamText; Hint = $oldRamText }
+) }
+Initialize-ALFGuestSizingPlan $ramPlan
+$ramRow = $ramPlan.Values[0]
+Assert ($ramRow.Label -eq $nodeRamField.Label -and $ramRow.Description -eq $nodeRamField.Detail -and $ramRow.Hint -eq $nodeRamField.Detail -and $ramRow.Value -eq '48' -and $ramPlan.Values.Count -eq 1) 'Plans saved before 2.1.9 get the recommended-36 node RAM label and help text and keep their value.'
+Assert ($nodeRamField.Label -match 'recommended 36' -and $nodeRamField.Detail -notmatch 'Minimum 36') 'Node RAM is described as recommended, not a hard minimum.'
 Initialize-ALFNodeCountPlan $plan
 $keys = @($plan.Values | ForEach-Object Key)
 $countRow = $plan.Values | Where-Object Key -eq 'NodeCount'
@@ -145,6 +161,11 @@ Assert (-not (Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '3 n
 Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeCount').Status -eq 'Invalid sizing') 'An out-of-range node count marks its own row.'
 ($items | Where-Object Key -eq 'NodeCount').Value = '2'
 Assert ((Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '^2 nodes: 78 / 80' -and ($items | Where-Object Key -eq 'NodeCount').Status -eq 'OK') 'The summary names the planned node count.'
+Assert (($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'OK') 'The recommended 36 GB node RAM is OK.'
+($items | Where-Object Key -eq 'NodeMemoryGB').Value = '24'
+Assert ((Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'Below recommended' -and $ui.txtSizingSummary.Text -match '24 GB node RAM is below the recommended 36 GB' -and $script:LabSizingWarning -match '32 GB') 'Planning allows node RAM below 36 GB with a warning instead of blocking rollout.'
+($items | Where-Object Key -eq 'NodeMemoryGB').Value = '0'
+Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'Invalid sizing') 'Node RAM must still be a positive whole number.'
 ($items | Where-Object Key -eq 'NodeMemoryGB').Value = '72'
 Assert (-not (Update-LabSizingStatus)) 'Planning reports insufficient RAM before command copying or rollout.'
 Assert ($ui.txtSizingSummary.Text -match '^INVALID LAB SIZING:') 'Expose the actionable allocation failure in the live summary.'

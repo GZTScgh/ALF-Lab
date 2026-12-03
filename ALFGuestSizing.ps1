@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.1.8
+﻿# Version: ALF Lab Builder 2.1.9
 # Shared planning and creation checks for the four nested guests.
 function Get-ALFGuestSizingFields {
     @(
@@ -9,14 +9,14 @@ function Get-ALFGuestSizingFields {
         @{ Key='AdminVcpus'; Label='Admin station vCPUs (minimum 2)'; Default='2'; Minimum=2; Detail='Processors for the planned admin station. Minimum 2. CPU is shared across VMs.' }
         @{ Key='AdminMemoryGB'; Label='Admin station RAM (GB, minimum 4)'; Default='4'; Minimum=4; Detail='Static RAM for the planned admin station. Minimum 4 GB.' }
         @{ Key='NodeVcpus'; Label='Each Azure Local node vCPUs (min 12)'; Default='12'; Minimum=12; Detail='Processors assigned equally to each node. Minimum 12 per node. The plan budgets the Number of Azure Local nodes above (default 2); Host Console step 9 can change it (2-16) and checks the host for that many before creating VMs.' }
-        @{ Key='NodeMemoryGB'; Label='Each Azure Local node RAM (GB, min 36)'; Default='36'; Minimum=36; Detail='Static RAM assigned equally to each node. Minimum 36 GB each. The plan budgets this value once per node in the Number of Azure Local nodes above (default 2); Host Console step 9 can change it (2-16) and stops before creating VMs if the host RAM cannot hold that many.' }
+        @{ Key='NodeMemoryGB'; Label='Each Azure Local node RAM (GB, recommended 36)'; Default='36'; Minimum=1; Recommended=36; Detail='Static RAM assigned equally to each node. 36 GB each is recommended. Less is allowed for testing with a warning; below 32 GB is under Microsoft''s documented Azure Local minimum, so deployment and updates may be slow or fail. The plan budgets this value once per node in the Number of Azure Local nodes above (default 2); Host Console step 9 can change it (2-16) and stops before creating VMs if the host RAM cannot hold that many.' }
     )
 }
 
 function Get-ALFNodeCountRow([string]$Group) {
     [pscustomobject]@{
         Key='NodeCount'; Group=$Group; Label='Number of Azure Local nodes (2-16)'; Value='2'
-        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2108Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
+        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2109Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
         Example='2'; Pattern='^([2-9]|1[0-6])$'
         Hint='2 to 16. Budgets node RAM/vCPU on the SuperHost; Host Console step 9 can still change it.'
         UsedIn='ALFGuestSizing.ps1, 00, 04dc, 04adm, 10, 11, ALFHostConsole.ps1'
@@ -46,6 +46,14 @@ function Initialize-ALFNodeCountPlan($Plan) {
 }
 
 function Initialize-ALFGuestSizingPlan($Plan) {
+    #Plans saved before 2.1.9 still say node RAM has a hard 36 GB minimum; replace only that old help text.
+    $nodeMemory = $Plan.Values | Where-Object Key -eq 'NodeMemoryGB' | Select-Object -First 1
+    if ($nodeMemory -and ($nodeMemory.Label -eq 'Each Azure Local node RAM (GB, min 36)' -or "$($nodeMemory.Description)" -match 'Minimum 36 GB each')) {
+        $field = Get-ALFGuestSizingFields | Where-Object { $_.Key -eq 'NodeMemoryGB' }
+        $nodeMemory.Label = $field.Label
+        $nodeMemory.Description = $field.Detail
+        if ($nodeMemory.PSObject.Properties['Hint']) { $nodeMemory.Hint = $field.Detail }
+    }
     $anchor = $Plan.Values | Where-Object Key -eq 'HostAvailableVcpus' | Select-Object -First 1
     if (-not $anchor) { return }
     $rows = @()
@@ -130,6 +138,11 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
     } else { '' }
     if ($guestCpus -gt $numbers.HostAvailableVcpus) {
         $warning += " $guestCpus guest vCPUs share $($numbers.HostAvailableVcpus) SuperHost vCPUs. This lab uses CPU overcommit; concurrent CPU-heavy workloads may compete. Guest allocations do not increase the host's available CPU count."
+    }
+    #LEARN: Microsoft documents 32 GB RAM per machine as the Azure Local minimum; the lab recommends 36 GB per node VM.
+    if ($numbers.NodeMemoryGB -lt 36) {
+        $belowMicrosoft = if ($numbers.NodeMemoryGB -lt 32) { ' That is also under the 32 GB per machine Microsoft documents as the Azure Local minimum.' } else { '' }
+        $warning += " $($numbers.NodeMemoryGB) GB node RAM is below the recommended 36 GB.$belowMicrosoft The lab can be built for testing, but Azure Local deployment and updates may be slow or fail."
     }
     if ($knownMemory -eq 0 -and -not $onPremises) { $warning += ' Selected SKU RAM is unverified; the budget uses your declared SuperHost RAM. Actual host capacity is checked before guest creation.' }
     return [pscustomobject]@{
