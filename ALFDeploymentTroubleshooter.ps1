@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.5
+# Version: ALF Lab Builder 2.1.6
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.5'
+$ALFVersion = '2.1.6'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2105Node2 -> AzL2105Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2106Node2 -> AzL2106Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -308,6 +308,15 @@ IS IT PROGRESSING OR STALLED?
      - the step shown in the portal has not changed for hours
    If it really stopped: find the first real error (Guided checks tab, failure scan), fix the
    cause, then resume (retry) the deployment from the Azure portal.
+
+CLOCK AND TIME SYNC
+   Azure sign-in, Arc registration and certificates fail when a node clock is off by more than
+   a few minutes. Guided checks > Node context > "Time synchronization (w32tm)" shows the time
+   source and last sync, and compares the node clock with the domain controllers. On a node:
+       w32tm /query /status /verbose
+       w32tm /monitor
+   In the domain the source should be a domain controller (ContosoDC1 in this lab). Offsets
+   under one second are healthy; minutes of drift break sign-in.
 
 HOW THIS TOOL CONNECTS
    It uses PowerShell remoting (WinRM, port 5985) from this admin station. Before the deployment

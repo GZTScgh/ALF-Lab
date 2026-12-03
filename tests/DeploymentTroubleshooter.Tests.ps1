@@ -101,9 +101,15 @@ Assert ($v.Reason -notmatch 'restarted') 'An unknown uptime adds no restart note
 
 # Guided checks from the real script and the read-only guard
 $checks = @(Get-ALFTroubleshooterCatalog (Join-Path $root 'AzureLocal-DeploymentTroubleshooter.ps1'))
-Assert ($checks.Count -eq 17 -and -not ($checks | Where-Object { -not $_.Name -or -not $_.Command -or -not $_.Category })) 'All 17 checks of AzureLocal-DeploymentTroubleshooter.ps1 are read with a name, category and command.'
+Assert ($checks.Count -eq 18 -and -not ($checks | Where-Object { -not $_.Name -or -not $_.Command -or -not $_.Category })) 'All 18 checks of AzureLocal-DeploymentTroubleshooter.ps1 are read with a name, category and command.'
 Assert (@($checks | Where-Object Core).Count -eq 10 -and -not ($checks | Where-Object { $_.Core -ne $_.Label.EndsWith(' *') })) 'Core checks are marked with a star.'
 Assert (-not ($checks | Where-Object { -not (Test-ALFReadOnlyCommand $_.Command) })) 'Every bundled check only reads, so all of them can run on a node.'
+$time = @($checks | Where-Object Name -eq 'Time synchronization (w32tm)')
+Assert ($time.Count -eq 1 -and $time[0].Category -eq 'Node context' -and -not $time[0].Core) 'The w32tm time check is an optional Node context check.'
+foreach ($w32tm in 'w32tm /query /source', 'w32tm /query /status /verbose', 'w32tm /query /peers', 'w32tm /monitor', 'w32tm /monitor /computers:', 'w32tm /stripchart') {
+    Assert ($time[0].Command.Contains($w32tm)) "The time check runs $w32tm."
+}
+Assert ($time[0].Command -notmatch '(?i)w32tm\s+/(resync|config|register|unregister)' -and $time[0].LookFor.Contains('w32tm /resync')) 'The time check never changes the clock; it only tells the user how to resync.'
 foreach ($command in 'Restart-Service LCMController', "Set-Item WSMan:\localhost\Client\TrustedHosts -Value '*'", 'Start-Service WinRM', 'Start-ScheduledTask -TaskName LCMAzureStackDeploy', 'Get-Content C:\x.log -Tail 5 -Wait', 'Read-Host "Continue"', 'Get-Process | Out-GridView', 'Invoke-WebRequest https://contoso.com', 'remove-item C:\x', '', '   ') {
     Assert (-not (Test-ALFReadOnlyCommand $command)) "The guard refuses: $command"
 }
@@ -128,7 +134,7 @@ Assert ($report.StartsWith("ALF Lab Builder $ALFVersion - Azure Local deployment
 # Where are the logs?
 $guide = Get-ALFLogGuide $nodes 'Loc2admin'
 Assert ($guide.Contains('AzL2103Node1 - 192.168.44.51') -and $guide.Contains('as Loc2admin') -and $guide -notmatch '\[SEED\]|\[ADMIN\]') 'The log guide names the seed node and the local admin from the plan.'
-foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page') {
+foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page', 'w32tm /monitor', 'Time synchronization (w32tm)') {
     Assert ($guide.Contains($location)) "The log guide explains $location."
 }
 $blank = Get-ALFLogGuide @() '{{LocalAdminName}}'
