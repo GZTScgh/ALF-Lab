@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.11
+# Version: ALF Lab Builder 2.1.12
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.11'
+$ALFVersion = '2.1.12'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2111Node2 -> AzL2111Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2112Node2 -> AzL2112Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -558,8 +558,8 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
           </Grid.RowDefinitions>
           <Grid Grid.Row="0" Margin="0,0,0,8">
             <Grid.ColumnDefinitions><ColumnDefinition Width="320"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Name="borderVerdict" Background="#605E5C" CornerRadius="4" Padding="10" Margin="0,0,8,0" Height="150">
-              <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <Border Name="borderVerdict" Background="#605E5C" CornerRadius="4" Padding="10" Margin="0,0,8,0" Height="190">
+              <ScrollViewer Name="scrollVerdict" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                   <TextBlock Name="txtVerdict" Text="Not checked yet" Foreground="White" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
                   <TextBlock Name="txtReason" Foreground="White" TextWrapping="Wrap" Margin="0,4,0,0"/>
@@ -567,7 +567,7 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
                 </StackPanel>
               </ScrollViewer>
             </Border>
-            <TextBox Name="txtSummary" Grid.Column="1" Height="150" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
+            <TextBox Name="txtSummary" Grid.Column="1" Height="190" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
                      TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
           </Grid>
           <WrapPanel Grid.Row="1" Margin="0,0,0,4">
@@ -731,6 +731,14 @@ function Set-TsVerdictColors([string]$Back, [string]$Text) {
     $ui.txtAdvice.Foreground = $foreground
 }
 
+#Every new verdict starts at its heading, even if a longer earlier message was scrolled down.
+function Set-TsVerdictText([string]$State, [string]$Reason, [string]$Advice) {
+    $ui.txtVerdict.Text = $State
+    $ui.txtReason.Text = $Reason
+    $ui.txtAdvice.Text = $Advice
+    $ui.scrollVerdict.ScrollToTop()
+}
+
 function Show-TsSnapshot($Snapshot, [string]$Target) {
     $previous = if ($script:LastTarget -eq $Target) { $script:LastSnapshot } else { $null }
     $verdict = Get-ALFDeploymentVerdict $Snapshot $previous
@@ -739,9 +747,7 @@ function Show-TsSnapshot($Snapshot, [string]$Target) {
     $script:LastVerdict = $verdict
     Set-TsWindowColors $verdict
     Set-TsVerdictColors $verdict.Color $verdict.TextColor
-    $ui.txtVerdict.Text = $verdict.State
-    $ui.txtReason.Text = $verdict.Reason
-    $ui.txtAdvice.Text = $verdict.Advice
+    Set-TsVerdictText $verdict.State $verdict.Reason $verdict.Advice
     $ui.txtSummary.Text = Format-ALFSnapshotSummary $Snapshot
     $ui.lstFiles.Items.Clear()
     foreach ($file in @($Snapshot.Files | Where-Object { $_ })) { $ui.lstFiles.Items.Add($file) | Out-Null }
@@ -766,9 +772,7 @@ function Complete-TsJob($Job, $Result) {
         if ($Job.Kind -eq 'Snapshot') {
             Set-TsWindowColors $null
             Set-TsVerdictColors '#605E5C' '#FFFFFF'
-            $ui.txtVerdict.Text = 'Could not connect'
-            $ui.txtReason.Text = $message
-            $ui.txtAdvice.Text = $hint
+            Set-TsVerdictText 'Could not connect' $message $hint
             $ui.txtSummary.Text = $text
         }
         elseif ($Job.Kind -eq 'Tail') { $ui.txtTail.Text = $text }

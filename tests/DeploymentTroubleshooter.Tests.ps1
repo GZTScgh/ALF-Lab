@@ -216,6 +216,30 @@ try {
         }
         if ($width -eq 1080) { Assert (@($rowTops | Sort-Object -Unique).Count -eq 1) 'At the default width the whole connection bar is one row.' }
     }
+    $window.Width = 1080
+    $ui = @{}
+    foreach ($name in 'borderVerdict', 'scrollVerdict', 'txtVerdict', 'txtReason', 'txtAdvice', 'txtSummary') { $ui[$name] = $window.FindName($name) }
+    Assert ($ui.borderVerdict.Height -ge 190 -and $ui.txtSummary.Height -eq $ui.borderVerdict.Height) 'The status box is taller than before and the summary next to it matches its height.'
+    . ([scriptblock]::Create($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-TsVerdictText' }, $false)[0].Extent.Text))
+    $fits = @(
+        (Get-ALFDeploymentVerdict (New-DoneSnap 99999.9 $doneLines) $null),
+        (Get-ALFDeploymentVerdict (New-Snap 99999.9 'Running') $null),
+        (Get-ALFDeploymentVerdict ([pscustomobject]@{ Computer = 'AZL2103NODE1234'; LogsFound = $false; UptimeMinutes = 600 }) $null),
+        (Get-ALFDeploymentVerdict (New-Snap 25.5 -Uptime 12.5) $null))
+    foreach ($verdict in $fits) {
+        Set-TsVerdictText $verdict.State $verdict.Reason $verdict.Advice
+        $window.UpdateLayout()
+        Assert ($ui.scrollVerdict.ExtentHeight -le $ui.scrollVerdict.ViewportHeight + 0.5) "'$($verdict.State)' fits in the status box without scrolling."
+    }
+    $long = Get-ALFDeploymentVerdict (New-Snap 99999.9 'Running' -Uptime 12.5) $null
+    Set-TsVerdictText $long.State ($long.Reason + ' ' + $long.Reason) $long.Advice
+    $window.UpdateLayout()
+    $ui.scrollVerdict.ScrollToBottom()
+    $window.UpdateLayout()
+    $scrolled = $ui.scrollVerdict.VerticalOffset
+    Set-TsVerdictText $long.State $long.Reason $long.Advice
+    $window.UpdateLayout()
+    Assert ($scrolled -gt 0 -and $ui.scrollVerdict.VerticalOffset -eq 0) 'A new verdict always shows its heading, even after a long one was scrolled down.'
 }
 finally { $window.Close() }
 Write-Output "PASS: $script:Passed deployment troubleshooter checks; nothing connected to a node."
