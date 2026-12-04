@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Version: ALF Lab Builder 2.1.3
+# Version: ALF Lab Builder 2.1.11
 # Delivered to each node by step 10 and opened from the Node Console. Read-only.
 <#
 .SYNOPSIS
@@ -189,6 +189,55 @@ $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
     LastBootTime = $os.LastBootUpTime
     Uptime       = (Get-Date) - $os.LastBootUpTime
 } | Format-List
+'@
+
+Add-Check -Category 'Node context' -Name 'Time synchronization (w32tm)' -Why 'Azure sign-in tokens, Arc registration and certificates only work when the node clock is close to real time. A clock that is off by more than a few minutes causes sign-in, token, certificate or SSL errors that can look like a failed or stalled deployment step. This check shows where the node gets its time, when it last synchronized, and how far its clock is from the domain controllers (w32tm /monitor) and from its time source.' -When 'Use when Arc registration or a deployment step fails with sign-in, token, certificate or SSL errors, when log timestamps look wrong, after a node restart or domain join, or when Node time and uptime shows an unexpected clock. It takes several seconds because it asks the time servers over the network.' -LookFor 'W32Time Running (The service has not been started, 0x80070426, means Windows Time is stopped on the node). Source: a domain controller (ContosoDC1 in this lab) once the node is in the domain, or the configured NTP server before that. Local CMOS Clock or Free-running System Clock means the node is not synchronizing at all; VM IC Time Synchronization Provider means it takes time from the Hyper-V host, which this lab turns off for every VM. Status: Leap Indicator 0 (3 means not synchronized), a Stratum other than 0 or 16, and a recent Last Successful Sync Time (domain members usually synchronize at least every 20 minutes). w32tm /monitor and the samples (NTP lines): an offset well under one second is healthy and a few seconds is harmless, but minutes break sign-in. ICMP errors only mean ping is blocked and can be ignored when the NTP line shows an offset; NTP errors such as 0x800705B4 (timeout) mean UDP port 123 to the source is blocked or the source is down. This check only reads; to correct the clock, fix the time source and then run w32tm /resync on the node yourself.' -Command @'
+'--- Windows Time service ---'
+Get-Service W32Time -ErrorAction SilentlyContinue |
+    Select-Object Name, Status, StartType |
+    Format-Table -AutoSize
+
+'--- Time source (w32tm /query /source) ---'
+$source = "$(w32tm /query /source)".Trim()
+$source
+
+'--- Sync status (w32tm /query /status /verbose) ---'
+w32tm /query /status /verbose
+
+'--- Peers (w32tm /query /peers) ---'
+w32tm /query /peers
+
+'--- Configured type and servers (w32tm /query /configuration) ---'
+w32tm /query /configuration | Where-Object { $_ -match '^\s*(Type|NtpServer|AnnounceFlags|MaxPosPhaseCorrection|MaxNegPhaseCorrection):|error' }
+$vmic = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\VMICTimeProvider' -ErrorAction SilentlyContinue
+if ($vmic) { "VMICTimeProvider Enabled: $($vmic.Enabled)  (1 lets the VM take time from the Hyper-V host when the host offers it)" }
+
+# A usable peer is a host name; values such as 'Local CMOS Clock' or an error text contain spaces.
+$peer = ($source -replace ',0x[0-9A-Fa-f]+', '').Trim()
+if ($peer -match '\s') { $peer = '' }
+$computer = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+if ($computer -and $computer.PartOfDomain) {
+    "--- Offset from every domain controller of $($computer.Domain) (w32tm /monitor) ---"
+    $monitor = @(w32tm /monitor)
+    $monitor
+    if (-not ($monitor -match 'NTP:') -and $peer) {
+        "The domain controllers could not be listed from this session. Comparing with $peer only (w32tm /monitor /computers:$peer):"
+        w32tm /monitor /computers:$peer
+    }
+}
+elseif ($peer) {
+    "--- Offset from the time source $peer (w32tm /monitor /computers:$peer) ---"
+    w32tm /monitor /computers:$peer
+}
+else {
+    '--- w32tm /monitor ---'
+    'Skipped: the node is not in a domain and has no network time source to compare with.'
+}
+
+if ($peer) {
+    "--- Offset from $peer, 3 samples (w32tm /stripchart) ---"
+    w32tm /stripchart /computer:$peer /samples:3 /dataonly
+}
 '@
 
 # ---------------------------- UI helpers ----------------------------

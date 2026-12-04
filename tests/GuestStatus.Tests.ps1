@@ -49,19 +49,41 @@ try {
     }
     $choices = @(Get-ALFTargetSolutionVersionChoices)
     $known = @($choices | Select-Object -Skip 1)
-    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.9' -and $known -contains '12.2610.1004.50') 'Version list starts with blank (pick on the node) then the newest supported release.'
+    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.10' -and $known -contains '12.2610.1004.57') 'Version list starts with blank (pick on the node) then the newest supported release.'
+    foreach ($replaced in '12.2611.1004.9','12.2610.1004.55','12.2610.1004.54','12.2610.1004.50') {
+        Assert ($known -notcontains $replaced) "Replaced revision $replaced is not offered - Arc rejects it."
+    }
     foreach ($choice in $known) {
         Assert ($choice -match '^[0-9]+(\.[0-9]+){3}$' -and (ConvertTo-ALFGuestTargetVersion $choice) -eq $choice -and [int]$choice.Split('.')[1] -ge 2605) "Listed version $choice is valid and still supported."
+        Assert ((Get-ALFTargetSolutionVersionReplacement $choice) -eq '' -and (Get-ALFTargetSolutionVersionWarning $choice) -eq '') "Listed version $choice is the newest revision, not a replaced one."
     }
     Assert (@($choices | Select-Object -Unique).Count -eq $choices.Count) 'Version list has no duplicates.'
     $custom = @(Get-ALFTargetSolutionVersionChoices ' 12.2612.1005.1 ')
     Assert ($custom.Count -eq $choices.Count + 1 -and $custom[-1] -eq '12.2612.1005.1') 'A saved version missing from the list is appended once, trimmed.'
-    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.50').Count -eq $choices.Count) 'A listed version is not duplicated.'
+    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.57').Count -eq $choices.Count) 'A listed version is not duplicated.'
+    $replacedMap = Get-ALFReplacedTargetSolutionVersions
+    foreach ($old in $replacedMap.Keys) {
+        Assert ($known -contains $replacedMap[$old]) "Replaced version $old points at a version offered in the list."
+    }
+    Assert ((Get-ALFTargetSolutionVersionReplacement ' 12.2610.1004.55 ') -eq '12.2610.1004.57') 'The reported failing version maps to its newer revision (trimmed).'
+    $warning = Get-ALFTargetSolutionVersionWarning '12.2610.1004.55'
+    Assert ($warning.Contains('12.2610.1004.57') -and $warning.Contains('not valid')) 'The warning names the newer revision and the Arc error it prevents.'
+    Assert ((Get-ALFTargetSolutionVersionWarning '') -eq '' -and (Get-ALFTargetSolutionVersionWarning '12.2612.1005.1') -eq '') 'Blank and unknown newer versions are not flagged.'
+    $values = Get-ALFGuestArcSettingsText $folder '12.2610.1004.55'
+    Assert ($values.Contains('Target version:  12.2610.1004.55 (node override)') -and $values.Contains('WARNING:') -and $values.Contains('12.2610.1004.57')) 'The Arc values panel warns about a replaced override and names the newer revision.'
+    Assert (-not (Get-ALFGuestArcSettingsText $folder '12.2610.1004.57').Contains('WARNING')) 'A current revision shows no warning.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.55').Contains('12.2610.1004.57') -and (Get-ALFGuestArcTargetWarning $folder '') -eq '') 'The Arc guard checks the override, and a blank delivered default needs no warning.'
     Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2602.1002.10"').Replace('"LabRG"', '"UpdatedRG"'))
     $values = Get-ALFGuestArcSettingsText $folder
     Assert ($values.Contains('12.2602.1002.10') -and $values.Contains('UpdatedRG') -and -not $values.Contains('Resource group:  LabRG')) 'Reread pinned versions and edited delivered inputs instead of caching planning values.'
     Assert ((Get-ALFGuestArcSettingsText $folder '').Contains('Target version:  12.2602.1002.10')) 'Clearing the node override returns to a pinned delivered default, not an unconditional empty version.'
     Assert-Throws { Get-ALFGuestArcSettingsText $root } 'Unfilled registration inputs are reported, not shown as a usable target.'
+    Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2610.1004.55"'))
+    Assert ((Get-ALFGuestArcTargetWarning $folder '').Contains('12.2610.1004.57') -and (Get-ALFGuestArcSettingsText $folder).Contains('WARNING:')) 'A replaced version pinned by the planning values is flagged when no override is set.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.57') -eq '') 'A current override wins over a replaced delivered default.'
+    $values = Get-ALFGuestArcSettingsText $folder '' $true
+    Assert ($values.Contains('Target version:  (removed on this node - choose when the script runs)') -and -not $values.Contains('WARNING') -and $values.Contains('Resource group:  LabRG')) 'A removed node target replaces a planned (even replaced) version with a pick-from-list note and keeps the other values.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '' $true) -eq '') 'A removed node target needs no replaced-version warning.'
     Set-Content -LiteralPath $arcPath -Value $arcSource
     $script:TimeOutput = @('Leap Indicator: 0(no warning)', 'Stratum: 3', 'Last Successful Sync Time: 11/21/2026 9:00:00 PM', 'Source: DCFixture')
     $script:TimeExit = 0
@@ -86,7 +108,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -94,13 +116,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.3' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.1.11' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.3' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.1.11' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.3' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.1.11' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'

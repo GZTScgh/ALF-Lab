@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.3
+# Version: ALF Lab Builder 2.1.11
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.3'
+$ALFVersion = '2.1.11'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2103Node2 -> AzL2103Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2111Node2 -> AzL2111Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -62,8 +62,8 @@ function Get-ALFTroubleshooterNodes([string[]]$Names, [string]$Count, [string]$I
     }
 }
 
-#Turns the node box text into the computer to connect to: the IP (default) or the name.
-function Get-ALFTroubleshooterTarget([string]$Text, $Nodes, [string]$By = 'IP') {
+#Turns the node box text into the computer to connect to: the name (default) or the IP.
+function Get-ALFTroubleshooterTarget([string]$Text, $Nodes, [string]$By = 'Name') {
     $value = "$Text".Trim()
     if (-not $value) { return '' }
     foreach ($node in @($Nodes)) {
@@ -115,17 +115,44 @@ function Get-ALFRemotingHint([string]$Message, [string]$LocalAdmin, [string]$Dom
         return "The user name or password was not accepted. Use the node's local administrator ($LocalAdmin) and the password set in the Planning Console."
     }
     if ($text -match '(?i)cannot connect|cannot be reached|timed out|network path|WinRM cannot complete|did not respond') {
-        return 'The node did not answer on WinRM (port 5985). It may be off or restarting (normal during a deployment), or the IP address is wrong. Wait a few minutes and try again.'
+        return 'The node did not answer on WinRM (port 5985). It may be off or restarting (normal during a deployment), or the name or IP address is wrong. Wait a few minutes and try again. If this admin station cannot find the node by name, set Connect by to IP address.'
     }
     if ($text -match '(?i)Kerberos|cannot find the computer|no logon servers|computer name') {
-        return "Name-based sign-in failed (the nodes are not in the domain until the deployment joins them). Connect by IP address with the local administrator ($LocalAdmin)."
+        return "Name-based sign-in failed (the nodes are not in the domain until the deployment joins them). Click `"Trust nodes...`" once, or set Connect by to IP address, and sign in with the local administrator ($LocalAdmin)."
     }
     return 'Check that the node is running, then test WinRM from here with: Test-WSMan <node IP>'
 }
 
+#Succeeded only when the newest CloudDeployment log reports Success for the whole deployment, then that the CloudDeployment action plan completed, and nothing ran after it.
+function Get-ALFDeploymentOutcome($Snapshot) {
+    $result = [ordered]@{ Succeeded = $false; Line = '' }
+    if (-not $Snapshot -or -not $Snapshot.LogsFound) { return [pscustomobject]$result }
+    $lines = @($Snapshot.Markers | Where-Object { $_ } | ForEach-Object { "$_" })
+    if (-not $lines.Count -and $Snapshot.Tail) { $lines = @("$($Snapshot.Tail)" -split "`r?`n" | Where-Object { $_ }) }
+    $done = -1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match "(?i)Action plan 'CloudDeployment' completed(\.|\s*$)") { $done = $i; break }
+    }
+    if ($done -lt 0) { return [pscustomobject]$result }
+    $status = ''
+    for ($i = 0; $i -lt $done; $i++) {
+        $match = [regex]::Match($lines[$i], "(?i)Status of ('FullCloudDeployment'|step '0 - Deploy[^']*') is '([^']+)'")
+        if ($match.Success) { $status = $match.Groups[2].Value }
+    }
+    if ($status -ne 'Success') { return [pscustomobject]$result }
+    for ($i = $done + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match "(?i)Status of .+ is '(?!Success')" -or $lines[$i] -match '(?i)action plan .*(start|fail|error)') { return [pscustomobject]$result }
+    }
+    $line = $lines[$done].Trim()
+    if ($line.Length -gt 160) { $line = $line.Substring(0, 157) + '...' }
+    $result.Succeeded = $true
+    $result.Line = $line
+    return [pscustomobject]$result
+}
+
 #Decides whether the deployment looks alive from two snapshots of the same node.
 function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
-    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; Reason = ''; Advice = ''; AgeMinutes = $null }
+    $result = [ordered]@{ State = 'Unknown'; Color = '#605E5C'; TextColor = '#FFFFFF'; Reason = ''; Advice = ''; AgeMinutes = $null; Completed = $false }
     if (-not $Snapshot) {
         $result.Reason = 'No information from the node yet.'
         $result.Advice = 'Pick a node and click "Connect and check".'
@@ -143,9 +170,18 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
         if ($Previous -and $Previous.LogsFound -and "$($Previous.Computer)" -eq "$($Snapshot.Computer)") {
             if ([long]$Snapshot.LatestWriteTicks -gt [long]$Previous.LatestWriteTicks -or [long]$Snapshot.TotalLength -gt [long]$Previous.TotalLength) { $grew = $true }
         }
-        if ($grew -or $age -le 10) {
-            $result.State = 'Progressing'
+        if ((Get-ALFDeploymentOutcome $Snapshot).Succeeded) {
+            $result.State = 'Deployment completed'
             $result.Color = '#107C10'
+            $result.Completed = $true
+            $result.Reason = "The newest deployment log says the deployment finished with Success (last write $age minutes ago). The logs stay quiet now because there is nothing left to do."
+            $result.Advice = 'Confirm Succeeded on the Deployments page of the Azure Local instance in the Azure portal. You can turn off "Check every 60 seconds".'
+        }
+        elseif ($grew -or $age -le 10) {
+            $result.State = 'Progressing'
+            # Light green needs dark text to stay readable.
+            $result.Color = '#90EE90'
+            $result.TextColor = '#0B3D0B'
             $result.Reason = if ($grew) { "The logs changed since the last check. Newest write: $age minutes ago." } else { "The newest deployment log was written $age minutes ago." }
             $result.Advice = 'Nothing to do. Turn on auto-refresh or check again in a few minutes.'
         }
@@ -162,10 +198,16 @@ function Get-ALFDeploymentVerdict($Snapshot, $Previous) {
             $result.Advice = 'Look at the deployment in the Azure portal first. Succeeded: quiet logs are expected. Failed: read the end of the newest file and the errors. Still in progress: run the guided checks (orchestrator service, scheduled task, failure scan).'
         }
     }
-    if ($null -ne $Snapshot.UptimeMinutes -and "$($Snapshot.UptimeMinutes)" -ne '' -and [double]$Snapshot.UptimeMinutes -le 20) {
+    if (-not $result.Completed -and $null -ne $Snapshot.UptimeMinutes -and "$($Snapshot.UptimeMinutes)" -ne '' -and [double]$Snapshot.UptimeMinutes -le 20) {
         $result.Reason += " The node restarted $($Snapshot.UptimeMinutes) minutes ago; deployments restart nodes, so give it time."
     }
     return [pscustomobject]$result
+}
+
+#The whole window turns green once the deployment has completed successfully.
+function Get-ALFWindowColors($Verdict) {
+    if ($Verdict -and $Verdict.Completed) { return [pscustomobject]@{ Window = '#6BBF59'; Tabs = '#DFF6DD' } }
+    return [pscustomobject]@{ Window = '#F3F3F3'; Tabs = '' }
 }
 
 #Reads the Add-Check entries of AzureLocal-DeploymentTroubleshooter.ps1 without running that script.
@@ -223,6 +265,8 @@ function Format-ALFSnapshotSummary($Snapshot) {
     $lines.Add("Last restart: $($Snapshot.BootTime) (up $($Snapshot.UptimeMinutes) minutes)    Domain: $domain")
     if ($Snapshot.LogsFound) {
         $lines.Add(('Deployment logs (C:\CloudDeployment\Logs): {0} files, {1:N1} MB, newest write {2} ({3} minutes ago)' -f $Snapshot.FileCount, ([double]$Snapshot.TotalLength / 1MB), $Snapshot.LatestWrite, $Snapshot.AgeMinutes))
+        $outcome = Get-ALFDeploymentOutcome $Snapshot
+        if ($outcome.Succeeded) { $lines.Add("Deployment result in the log: Succeeded ($($outcome.Line))") }
     }
     else { $lines.Add('Deployment logs: C:\CloudDeployment\Logs was not found or is empty on this node.') }
     if ($Snapshot.MasLogsTime) { $lines.Add("C:\MASLogs: newest write $($Snapshot.MasLogsTime) ($($Snapshot.MasLogsAgeMinutes) minutes ago)") }
@@ -309,10 +353,32 @@ IS IT PROGRESSING OR STALLED?
    If it really stopped: find the first real error (Guided checks tab, failure scan), fix the
    cause, then resume (retry) the deployment from the Azure portal.
 
+HOW A FINISHED DEPLOYMENT LOOKS
+   When the deployment succeeds, the newest CloudDeployment*.log ends with lines like:
+       Action: Status of 'FullCloudDeployment' is 'Success'.
+       Step: Status of step '0 - Deploy Azure Stack HCI' is 'Success'.
+       Action plan execution completed for action plan 'CloudDeployment'.
+       Action: Action plan 'CloudDeployment' completed.
+   After that the logs stay quiet for good, because there is nothing left to do. Monitor
+   progress then turns the window green and shows "Deployment completed" instead of
+   "Possibly stalled". Confirm Succeeded on the Deployments page in the Azure portal.
+
+CLOCK AND TIME SYNC
+   Azure sign-in, Arc registration and certificates fail when a node clock is off by more than
+   a few minutes. Guided checks > Node context > "Time synchronization (w32tm)" shows the time
+   source and last sync, and compares the node clock with the domain controllers. On a node:
+       w32tm /query /status /verbose
+       w32tm /monitor
+   In the domain the source should be a domain controller (ContosoDC1 in this lab). Offsets
+   under one second are healthy; minutes of drift break sign-in.
+
 HOW THIS TOOL CONNECTS
-   It uses PowerShell remoting (WinRM, port 5985) from this admin station. Before the deployment
-   the nodes are not in the domain, so connect by IP address as [ADMIN] with the password set in
-   the Planning Console. Click "Trust nodes..." once so this computer may connect by IP address.
+   It uses PowerShell remoting (WinRM, port 5985) from this admin station and connects by node
+   name by default. Before the deployment the nodes are not in the domain, so sign in as [ADMIN]
+   with the password set in the Planning Console, and click "Trust nodes..." once so this
+   computer may connect to them. If the node name cannot be found, set Connect by to IP address.
+   "Check every 60 seconds" is on by default: after the first "Connect and check" it keeps the
+   verdict current while the window is open.
    Everything this tool runs on a node only reads; nothing on the nodes is changed.
 '@
     return $text.Replace('[SEED]', $seed).Replace('[ADMIN]', $admin)
@@ -353,7 +419,10 @@ try {
             $tailFile = $sorted | Where-Object { $_.Name -like 'CloudDeployment*' } | Select-Object -First 1
             if (-not $tailFile) { $tailFile = $newest }
             $r.TailFile = $tailFile.FullName
-            $r.Tail = (@(Get-Content -LiteralPath $tailFile.FullName -Tail 60 -ErrorAction Stop) -join "`r`n")
+            # [string[]] drops the PSPath properties Get-Content adds, so the lines serialize as plain text.
+            $end = [string[]]@(Get-Content -LiteralPath $tailFile.FullName -Tail 400 -ErrorAction Stop)
+            $r.Tail = (@($end | Select-Object -Last 60) -join "`r`n")
+            $r.Markers = @($end | Where-Object { $_ -match "(?i)action plan '|status of " } | Select-Object -Last 30)
         }
     }
 }
@@ -430,7 +499,7 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
 
 [xml]$Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        Title="ALF Lab Builder - Deployment Troubleshooter" Width="1000" Height="760" MinWidth="700" MinHeight="520"
+        Title="ALF Lab Builder - Deployment Troubleshooter" Width="1080" Height="760" MinWidth="700" MinHeight="520"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14" Background="#F3F3F3">
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -451,13 +520,13 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
       <WrapPanel Name="panelConnection">
         <StackPanel Margin="0,0,8,0">
           <TextBlock Text="Node" FontSize="12" Foreground="Gray"/>
-          <ComboBox Name="cmbNode" Width="210" Height="28" IsEditable="True"
+          <ComboBox Name="cmbNode" Width="290" Height="28" IsEditable="True"
                     ToolTip="Pick a planned node or type a name or IP address. The main deployment logs are on the seed node (usually node 1)."/>
         </StackPanel>
         <StackPanel Margin="0,0,8,0">
           <TextBlock Text="Connect by" FontSize="12" Foreground="Gray"/>
-          <ComboBox Name="cmbConnectBy" Width="110" Height="28" SelectedIndex="0"
-                    ToolTip="IP address works before the nodes join the domain. Name needs DNS and, before the domain join, Trust nodes.">
+          <ComboBox Name="cmbConnectBy" Width="110" Height="28" SelectedIndex="1"
+                    ToolTip="Name is the default. Before the nodes join the domain, click Trust nodes once. If this admin station cannot find the node by name, pick IP address.">
             <ComboBoxItem Content="IP address"/>
             <ComboBoxItem Content="Name"/>
           </ComboBox>
@@ -474,7 +543,7 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
         <Button Name="btnConnect" Content="Connect and check" Width="150" Height="28" Margin="0,0,8,0" VerticalAlignment="Bottom"
                 ToolTip="Connect with PowerShell remoting (WinRM) and read the deployment logs. Nothing on the node is changed."/>
         <Button Name="btnTrust" Content="Trust nodes..." Width="110" Height="28" VerticalAlignment="Bottom"
-                ToolTip="Add the planned nodes to this admin station's WinRM TrustedHosts list (needed to connect by IP address). Asks before changing anything."/>
+                ToolTip="Add the planned nodes to this admin station's WinRM TrustedHosts list (needed before the nodes join the domain, and always by IP address). Asks before changing anything."/>
       </WrapPanel>
     </Border>
     <TabControl Name="tabs">
@@ -503,7 +572,8 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
           </Grid>
           <WrapPanel Grid.Row="1" Margin="0,0,0,4">
             <Button Name="btnRefresh" Content="Check again" Width="120" Height="28" Margin="0,0,8,4"/>
-            <CheckBox Name="chkAuto" Content="Check every 60 seconds" VerticalAlignment="Center" Margin="0,0,16,4"/>
+            <CheckBox Name="chkAuto" Content="Check every 60 seconds" IsChecked="True" VerticalAlignment="Center" Margin="0,0,16,4"
+                      ToolTip="On by default. Starts after the first Connect and check and keeps the verdict current while this window is open."/>
             <Button Name="btnShowFile" Content="Show end of selected file" Width="200" Height="28" Margin="0,0,8,4"
                     ToolTip="Read the last 200 lines of the file selected in the list below."/>
             <Button Name="btnOpenLogs" Content="Open log folder" Width="140" Height="28" Margin="0,0,8,4"
@@ -570,6 +640,8 @@ $script:Job = $null
 $script:LastSnapshot = $null
 $script:LastTarget = ''
 $script:LastVerdict = $null
+# Automatic checks wait for a check that started with a working sign-in, so they never prompt on their own.
+$script:AutoReady = $false
 $Nodes = @(Get-ALFTroubleshooterNodes $PlanNodeNames $PlanNodeCount $PlanIPStart $PlanIPEnd)
 $LocalAdmin = if ($PlanLocalAdmin -notmatch '\{\{') { $PlanLocalAdmin } else { '' }
 $DomainName = if ($PlanDomain -notmatch '\{\{') { $PlanDomain } else { 'DOMAIN' }
@@ -619,7 +691,7 @@ function Get-TsCredential([string]$Target) {
     }
     elseif ($ui.pwd.SecurePassword.Length -eq 0) { $problem = "Enter the password for $user." }
     if ($problem) {
-        $ui.chkAuto.IsChecked = $false
+        $script:AutoReady = $false
         Show-TsMessage $problem 'Sign-in needed' 'Warning'
         return $false
     }
@@ -634,11 +706,30 @@ function Start-TsJob([string]$Kind, [string]$Target, [string]$ScriptText, [objec
     $shell = [PowerShell]::Create()
     $null = $shell.AddScript($WorkerScript.ToString()).AddArgument($Target).AddArgument($credential).AddArgument($ScriptText).AddArgument($Arguments)
     $script:Job = [pscustomobject]@{ Kind = $Kind; Target = $Target; Context = $Context; Shell = $shell; Handle = $shell.BeginInvoke(); Started = Get-Date }
+    if ($Kind -eq 'Snapshot') {
+        $script:AutoReady = $true
+        if ($ui.chkAuto.IsChecked) { $AutoTimer.Stop(); $AutoTimer.Start() }
+    }
     Set-TsBusy $true
     Set-TsStatus "Contacting $Target..."
     $JobTimer.Start()
 }
 function Start-TsSnapshot { Start-TsJob 'Snapshot' (Get-TsTarget) $SnapshotScript $null '' }
+
+function Set-TsWindowColors($Verdict) {
+    $colors = Get-ALFWindowColors $Verdict
+    $window.Background = $Brush.ConvertFromString($colors.Window)
+    if ($colors.Tabs) { $ui.tabs.Background = $Brush.ConvertFromString($colors.Tabs) }
+    else { $ui.tabs.ClearValue([Windows.Controls.Control]::BackgroundProperty) }
+}
+
+function Set-TsVerdictColors([string]$Back, [string]$Text) {
+    $foreground = $Brush.ConvertFromString($Text)
+    $ui.borderVerdict.Background = $Brush.ConvertFromString($Back)
+    $ui.txtVerdict.Foreground = $foreground
+    $ui.txtReason.Foreground = $foreground
+    $ui.txtAdvice.Foreground = $foreground
+}
 
 function Show-TsSnapshot($Snapshot, [string]$Target) {
     $previous = if ($script:LastTarget -eq $Target) { $script:LastSnapshot } else { $null }
@@ -646,7 +737,8 @@ function Show-TsSnapshot($Snapshot, [string]$Target) {
     $script:LastSnapshot = $Snapshot
     $script:LastTarget = $Target
     $script:LastVerdict = $verdict
-    $ui.borderVerdict.Background = $Brush.ConvertFromString($verdict.Color)
+    Set-TsWindowColors $verdict
+    Set-TsVerdictColors $verdict.Color $verdict.TextColor
     $ui.txtVerdict.Text = $verdict.State
     $ui.txtReason.Text = $verdict.Reason
     $ui.txtAdvice.Text = $verdict.Advice
@@ -672,7 +764,8 @@ function Complete-TsJob($Job, $Result) {
         $hint = Get-ALFRemotingHint $message $LocalAdmin $DomainName
         $text = "Could not reach $($Job.Target):`r`n$message`r`n`r`nWhat to try: $hint"
         if ($Job.Kind -eq 'Snapshot') {
-            $ui.borderVerdict.Background = $Brush.ConvertFromString('#605E5C')
+            Set-TsWindowColors $null
+            Set-TsVerdictColors '#605E5C' '#FFFFFF'
             $ui.txtVerdict.Text = 'Could not connect'
             $ui.txtReason.Text = $message
             $ui.txtAdvice.Text = $hint
@@ -714,7 +807,7 @@ function Set-TsTrustedHosts {
     }
     $new = Get-ALFTrustedHostsValue $current $wanted.ToArray()
     if ($new -eq $current) { Set-TsStatus 'The nodes are already in the TrustedHosts list of this admin station.'; return }
-    $question = "Add the lab nodes to this admin station's WinRM TrustedHosts list? This lets it connect to them by IP address. Only this computer is changed.`r`n`r`nNew list:`r`n$new"
+    $question = "Add the lab nodes to this admin station's WinRM TrustedHosts list? This lets it sign in to them with the node's local administrator, by name or IP address. Only this computer is changed.`r`n`r`nNew list:`r`n$new"
     if ([Windows.MessageBox]::Show($window, $question, 'Trust nodes', 'YesNo', 'Question') -ne 'Yes') { return }
     try {
         Set-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -Value $new -Force -ErrorAction Stop
@@ -744,14 +837,20 @@ $JobTimer.Add_Tick({
     })
 $AutoTimer = New-Object Windows.Threading.DispatcherTimer
 $AutoTimer.Interval = [TimeSpan]::FromSeconds(60)
-$AutoTimer.Add_Tick({ if (-not $script:Job) { Start-TsSnapshot } })
+$AutoTimer.Add_Tick({ if (-not $script:Job -and $script:AutoReady) { Start-TsSnapshot } })
 
 $ui.btnConnect.Add_Click({ Start-TsSnapshot })
 $ui.btnRefresh.Add_Click({ Start-TsSnapshot })
 $ui.pwd.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { Start-TsSnapshot } })
 $ui.btnTrust.Add_Click({ Set-TsTrustedHosts })
-$ui.chkAuto.Add_Checked({ $AutoTimer.Start(); Set-TsStatus 'Checking every 60 seconds while this window is open.' })
+$ui.chkAuto.Add_Checked({
+        $AutoTimer.Start()
+        if ($script:AutoReady) { Set-TsStatus 'Checking every 60 seconds while this window is open.' }
+        else { Set-TsStatus 'Checks every 60 seconds start after you click "Connect and check".' }
+    })
 $ui.chkAuto.Add_Unchecked({ $AutoTimer.Stop(); Set-TsStatus 'Automatic checks are off.' })
+# The XAML turns the box on before these handlers exist, so start its timer here.
+if ($ui.chkAuto.IsChecked) { $AutoTimer.Start() }
 $ui.btnShowFile.Add_Click({
         $file = $ui.lstFiles.SelectedItem
         if (-not $file -or -not $script:LastSnapshot) { Show-TsMessage 'Check a node first, then select a file in the list.' 'No file selected'; return }
@@ -814,5 +913,5 @@ $window.Add_Closing({
 $work = [Windows.SystemParameters]::WorkArea
 $window.Width = [Math]::Min($window.Width, $work.Width)
 $window.Height = [Math]::Min($window.Height, $work.Height)
-Set-TsStatus 'Pick the seed node (usually node 1), enter the password and click "Connect and check". First time on this admin station: click "Trust nodes..." once.'
+Set-TsStatus 'Pick the seed node (usually node 1), enter the password and click "Connect and check"; after that it checks again every 60 seconds. First time on this admin station: click "Trust nodes..." once.'
 $window.ShowDialog() | Out-Null

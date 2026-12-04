@@ -52,9 +52,9 @@ Assert ($badStart.Count -eq 2 -and -not ($badStart | Where-Object { $_.IP })) 'A
 Assert (@(Get-ALFTroubleshooterNodes @('{{NodeName1}}', '{{NodeName2}}') '{{NodeCount}}' '{{NodeIPStart}}' '{{NodeIPEnd}}').Count -eq 0) 'A file that was not rolled out offers no made-up nodes.'
 
 # Target, user name and TrustedHosts
-Assert ((Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes) -eq '192.168.44.51' -and (Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes 'Name') -eq 'AzL2103Node1') 'A picked node connects by IP address by default, or by name.'
-Assert ((Get-ALFTroubleshooterTarget 'azl2103node2' $nodes) -eq '192.168.44.52' -and (Get-ALFTroubleshooterTarget '192.168.44.52' $nodes 'Name') -eq 'AzL2103Node2') 'A typed planned name or IP is matched without regard to case.'
-Assert ((Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes) -eq '10.0.0.5' -and (Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes 'Name') -eq 'Other' -and (Get-ALFTroubleshooterTarget ' server9 ' $nodes) -eq 'server9' -and (Get-ALFTroubleshooterTarget '  ' $nodes) -eq '') 'Unplanned and empty node text is used as typed.'
+Assert ((Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes) -eq 'AzL2103Node1' -and (Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes 'IP') -eq '192.168.44.51') 'A picked node connects by name by default, or by IP address.'
+Assert ((Get-ALFTroubleshooterTarget 'azl2103node2' $nodes 'IP') -eq '192.168.44.52' -and (Get-ALFTroubleshooterTarget '192.168.44.52' $nodes 'Name') -eq 'AzL2103Node2') 'A typed planned name or IP is matched without regard to case.'
+Assert ((Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes 'IP') -eq '10.0.0.5' -and (Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes) -eq 'Other' -and (Get-ALFTroubleshooterTarget ' server9 ' $nodes 'IP') -eq 'server9' -and (Get-ALFTroubleshooterTarget '  ' $nodes) -eq '') 'Unplanned and empty node text is used as typed.'
 Assert ((Get-ALFRemoteUserName 'Loc2admin' 'AzL2103Node1') -eq 'AzL2103Node1\Loc2admin' -and (Get-ALFRemoteUserName '.\Loc2admin' 'AzL2103Node1') -eq 'AzL2103Node1\Loc2admin') 'A local admin name is sent as NODE\user, which remoting accepts.'
 Assert ((Get-ALFRemoteUserName 'CONTOSOLAB\Loc2admin' 'AzL2103Node1') -eq 'CONTOSOLAB\Loc2admin' -and (Get-ALFRemoteUserName 'admin@contoso.com' 'AzL2103Node1') -eq 'admin@contoso.com' -and (Get-ALFRemoteUserName 'Loc2admin' '') -eq 'Loc2admin' -and (Get-ALFRemoteUserName '' 'AzL2103Node1') -eq '') 'Domain and UPN names are kept as typed.'
 Assert ((Get-ALFTrustedHostsValue '' @('AzL2103Node1', '192.168.44.51')) -eq 'AzL2103Node1,192.168.44.51') 'An empty TrustedHosts list gets the nodes.'
@@ -79,7 +79,7 @@ Assert ($v.State -eq 'Unknown' -and $v.Advice -match 'Connect and check') 'Witho
 $v = Get-ALFDeploymentVerdict ([pscustomobject]@{ Computer = 'AZL2103NODE2'; LogsFound = $false; UptimeMinutes = 600 }) $null
 Assert ($v.State -eq 'Not started on this node' -and $v.Reason.Contains('AZL2103NODE2') -and $v.Advice -match 'seed node') 'A node without deployment logs points to the seed node.'
 $v = Get-ALFDeploymentVerdict (New-Snap 5) $null
-Assert ($v.State -eq 'Progressing' -and $v.Color -eq '#107C10' -and $v.AgeMinutes -eq 5) 'Logs written in the last 10 minutes mean Progressing (green).'
+Assert ($v.State -eq 'Progressing' -and $v.Color -eq '#90EE90' -and $v.TextColor -eq '#0B3D0B' -and $v.AgeMinutes -eq 5) 'Logs written in the last 10 minutes mean Progressing (light green with dark text).'
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Ticks 200) (New-Snap 50 -Ticks 100)
 Assert ($v.State -eq 'Progressing' -and $v.Reason -match 'changed since the last check') 'Logs that changed since the last check mean Progressing.'
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Length 2000) (New-Snap 45)
@@ -87,7 +87,7 @@ Assert ($v.State -eq 'Progressing') 'Logs that grew since the last check mean Pr
 $v = Get-ALFDeploymentVerdict (New-Snap 45 -Ticks 200) (New-Snap 45 -Computer 'AZL2103NODE2')
 Assert ($v.State -eq 'Possibly stalled') 'A check of another node is not compared.'
 $v = Get-ALFDeploymentVerdict (New-Snap 20) $null
-Assert ($v.State -eq 'Quiet - keep watching' -and $v.Color -eq '#8A6100') 'Up to 30 quiet minutes means keep watching (amber).'
+Assert ($v.State -eq 'Quiet - keep watching' -and $v.Color -eq '#8A6100' -and $v.TextColor -eq '#FFFFFF') 'Up to 30 quiet minutes means keep watching (amber with white text).'
 $v = Get-ALFDeploymentVerdict (New-Snap 80 'Running') $null
 Assert ($v.State -eq 'Quiet - keep watching') 'Up to 90 quiet minutes is still Quiet while the deployment task runs.'
 $v = Get-ALFDeploymentVerdict (New-Snap 95 'Running') $null
@@ -98,12 +98,56 @@ $v = Get-ALFDeploymentVerdict (New-Snap 45 -Uptime 5) $null
 Assert ($v.Reason -match 'restarted 5 minutes ago') 'A recent node restart is mentioned.'
 $v = Get-ALFDeploymentVerdict (New-Snap 5 -Uptime $null) $null
 Assert ($v.Reason -notmatch 'restarted') 'An unknown uptime adds no restart note.'
+Assert ((Get-ALFWindowColors $v).Window -eq '#F3F3F3' -and -not (Get-ALFWindowColors $v).Tabs -and (Get-ALFWindowColors $null).Window -eq '#F3F3F3') 'The window keeps its normal colors until the deployment has completed.'
+
+# A finished deployment: the end of the newest CloudDeployment log reports Success
+$doneLines = @(
+    "Action: Status of 'FullCloudDeployment' is 'Success'.",
+    "Task: Status of action 'CustomAction' of role 'Cloud' is 'Success'.",
+    "Step: Status of step '0 - Deploy Azure Stack HCI' is 'Success'.",
+    "Action plan execution completed for action plan 'CloudDeployment'.",
+    "Action: Action plan 'CloudDeployment' completed.")
+function New-DoneSnap([double]$Age, [string[]]$Markers, [string]$Tail = '', $Uptime = 600) {
+    $snap = New-Snap $Age -Uptime $Uptime
+    $snap | Add-Member -NotePropertyName Markers -NotePropertyValue $Markers
+    $snap | Add-Member -NotePropertyName Tail -NotePropertyValue $Tail
+    $snap
+}
+$done = New-DoneSnap 300 $doneLines -Uptime 5
+$v = Get-ALFDeploymentVerdict $done $done
+Assert ($v.State -eq 'Deployment completed' -and $v.Color -eq '#107C10' -and $v.TextColor -eq '#FFFFFF' -and $v.Completed -and $v.Advice -match 'Azure portal' -and $v.Reason -notmatch 'restarted') 'A log that ends with the deployment reporting Success means Deployment completed (dark green with white text), however long the logs have been quiet.'
+$colors = Get-ALFWindowColors $v
+Assert ($colors.Window -eq '#6BBF59' -and $colors.Tabs -eq '#DFF6DD') 'A completed deployment turns the window green.'
+Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 300 @() ("Starting`r`n" + ($doneLines -join "`r`n"))) $null).State -eq 'Deployment completed') 'Without markers the end of the log is read instead.'
+Assert ((Get-ALFDeploymentVerdict (New-DoneSnap 2 $doneLines) $null).State -eq 'Deployment completed') 'Success wins over Progressing while the last lines are still fresh.'
+Assert ((Format-ALFSnapshotSummary $done).Contains("Deployment result in the log: Succeeded (Action: Action plan 'CloudDeployment' completed.)") -and -not (Format-ALFSnapshotSummary (New-Snap 95)).Contains('Deployment result')) 'The summary and the report quote the success line.'
+$notDone = @(
+    @("Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Error'.", "Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Status of 'FullCloudDeployment' is 'Error'.", "Action: Action plan 'CloudDeployment' completed."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action plan execution completed for action plan 'CloudDeployment'."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Action plan 'CloudDeployment' completed with errors."),
+    @("Action: Status of 'FullCloudDeployment' is 'Success'.", "Action: Action plan 'CloudDeploymentValidation' completed."),
+    ($doneLines + "Step: Status of step '1 - Update' is 'InProgress'."),
+    ($doneLines + "Action: Action plan 'AddNode' started."))
+foreach ($markers in $notDone) {
+    $v = Get-ALFDeploymentVerdict (New-DoneSnap 95 $markers) $null
+    Assert ($v.State -eq 'Possibly stalled' -and -not $v.Completed -and -not (Get-ALFDeploymentOutcome (New-DoneSnap 95 $markers)).Succeeded) "Not a completed deployment: $($markers -join ' | ')"
+}
+$noLogs = [pscustomobject]@{ Computer = 'AZL2103NODE2'; LogsFound = $false; Markers = $doneLines }
+Assert (-not (Get-ALFDeploymentOutcome $noLogs).Succeeded -and -not (Get-ALFDeploymentOutcome $null).Succeeded) 'Without deployment logs there is no result.'
 
 # Guided checks from the real script and the read-only guard
 $checks = @(Get-ALFTroubleshooterCatalog (Join-Path $root 'AzureLocal-DeploymentTroubleshooter.ps1'))
-Assert ($checks.Count -eq 17 -and -not ($checks | Where-Object { -not $_.Name -or -not $_.Command -or -not $_.Category })) 'All 17 checks of AzureLocal-DeploymentTroubleshooter.ps1 are read with a name, category and command.'
+Assert ($checks.Count -eq 18 -and -not ($checks | Where-Object { -not $_.Name -or -not $_.Command -or -not $_.Category })) 'All 18 checks of AzureLocal-DeploymentTroubleshooter.ps1 are read with a name, category and command.'
 Assert (@($checks | Where-Object Core).Count -eq 10 -and -not ($checks | Where-Object { $_.Core -ne $_.Label.EndsWith(' *') })) 'Core checks are marked with a star.'
 Assert (-not ($checks | Where-Object { -not (Test-ALFReadOnlyCommand $_.Command) })) 'Every bundled check only reads, so all of them can run on a node.'
+$time = @($checks | Where-Object Name -eq 'Time synchronization (w32tm)')
+Assert ($time.Count -eq 1 -and $time[0].Category -eq 'Node context' -and -not $time[0].Core) 'The w32tm time check is an optional Node context check.'
+foreach ($w32tm in 'w32tm /query /source', 'w32tm /query /status /verbose', 'w32tm /query /peers', 'w32tm /monitor', 'w32tm /monitor /computers:', 'w32tm /stripchart') {
+    Assert ($time[0].Command.Contains($w32tm)) "The time check runs $w32tm."
+}
+Assert ($time[0].Command -notmatch '(?i)w32tm\s+/(resync|config|register|unregister)' -and $time[0].LookFor.Contains('w32tm /resync')) 'The time check never changes the clock; it only tells the user how to resync.'
 foreach ($command in 'Restart-Service LCMController', "Set-Item WSMan:\localhost\Client\TrustedHosts -Value '*'", 'Start-Service WinRM', 'Start-ScheduledTask -TaskName LCMAzureStackDeploy', 'Get-Content C:\x.log -Tail 5 -Wait', 'Read-Host "Continue"', 'Get-Process | Out-GridView', 'Invoke-WebRequest https://contoso.com', 'remove-item C:\x', '', '   ') {
     Assert (-not (Test-ALFReadOnlyCommand $command)) "The guard refuses: $command"
 }
@@ -119,7 +163,18 @@ $json = & ([scriptblock]::Create($SnapshotScript))
 $snapshot = "$json" | ConvertFrom-Json
 Assert ($snapshot.Computer -eq $env:COMPUTERNAME -and $snapshot.LogRoot -eq 'C:\CloudDeployment\Logs' -and $snapshot.NodeTime -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$' -and $null -ne $snapshot.LogsFound) 'The node snapshot returns one JSON object with the node clock and the log folder.'
 $verdict = Get-ALFDeploymentVerdict $snapshot $null
-Assert ($verdict.State -in 'Not started on this node', 'Progressing', 'Quiet - keep watching', 'Possibly stalled') 'A real snapshot gives a verdict.'
+Assert ($verdict.State -in 'Not started on this node', 'Progressing', 'Quiet - keep watching', 'Possibly stalled', 'Deployment completed') 'A real snapshot gives a verdict.'
+$fakeRoot = Join-Path ([IO.Path]::GetTempPath()) ("ALFTsLogs-" + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $fakeRoot | Out-Null
+    $logLines = @(1..150 | ForEach-Object { "Task: Status of step '$_' is 'InProgress'." }) + $doneLines + @(1..80 | ForEach-Object { "Writing summary line $_" })
+    [IO.File]::WriteAllLines((Join-Path $fakeRoot 'CloudDeployment.2026-12-03.12-25-13.0.log'), [string[]]$logLines)
+    $fakeJson = & ([scriptblock]::Create($SnapshotScript.Replace("'C:\CloudDeployment\Logs'", "'$fakeRoot'")))
+    $fake = "$fakeJson" | ConvertFrom-Json
+    Assert ($fake.LogsFound -and @($fake.Tail -split "`r`n").Count -eq 60 -and $fake.Tail -notmatch 'FullCloudDeployment' -and @($fake.Markers).Count -eq 30 -and @($fake.Markers)[-1] -eq $doneLines[-1]) 'The node snapshot keeps the last 60 lines and the last 30 status lines of the newest CloudDeployment log.'
+    Assert ((Get-ALFDeploymentVerdict $fake $null).State -eq 'Deployment completed') 'A success that already scrolled out of the last 60 lines is still recognized.'
+}
+finally { Remove-Item -LiteralPath $fakeRoot -Recurse -Force -ErrorAction SilentlyContinue }
 $summary = Format-ALFSnapshotSummary $snapshot
 Assert ($summary.Contains("Node: $env:COMPUTERNAME") -and $summary -match 'LCMController service:' -and (Format-ALFSnapshotSummary $null) -eq 'No information yet.') 'The summary describes the node, its logs and the orchestrator.'
 $report = Format-ALFSnapshotReport ([pscustomobject]@{ Computer = 'AZL2103NODE1'; LogsFound = $true; FileCount = 3; TotalLength = 2MB; LatestWrite = '2025-01-01 10:00:00'; AgeMinutes = 2; PartOfDomain = $false; LcmService = 'Running'; TaskState = 'Running'; Files = @([pscustomobject]@{ When = '2025-01-01 10:00:00'; SizeKB = 12.5; Name = 'CloudDeployment_1.log' }); TailFile = 'C:\CloudDeployment\Logs\CloudDeployment_1.log'; Tail = 'Step 5 started'; StampInfo = @('DeploymentId = 1') }) (New-Snap 2 | ForEach-Object { Get-ALFDeploymentVerdict $_ $null }) '192.168.44.51'
@@ -128,7 +183,7 @@ Assert ($report.StartsWith("ALF Lab Builder $ALFVersion - Azure Local deployment
 # Where are the logs?
 $guide = Get-ALFLogGuide $nodes 'Loc2admin'
 Assert ($guide.Contains('AzL2103Node1 - 192.168.44.51') -and $guide.Contains('as Loc2admin') -and $guide -notmatch '\[SEED\]|\[ADMIN\]') 'The log guide names the seed node and the local admin from the plan.'
-foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page') {
+foreach ($location in 'C:\CloudDeployment\Logs', 'C:\MASLogs', 'C:\ProgramData\GuestConfig\extension_logs', 'C:\ProgramData\AzureConnectedMachineAgent\Log', 'C:\Windows\Cluster\Reports', 'Deployments page', 'w32tm /monitor', 'Time synchronization (w32tm)', 'HOW A FINISHED DEPLOYMENT LOOKS', "Action plan 'CloudDeployment' completed.", 'Deployment completed') {
     Assert ($guide.Contains($location)) "The log guide explains $location."
 }
 $blank = Get-ALFLogGuide @() '{{LocalAdminName}}'
@@ -142,18 +197,24 @@ $named = @($xaml.SelectNodes('//*[@Name]') | ForEach-Object { $_.Name })
 $used = @([regex]::Matches($source, '\$ui\.([A-Za-z0-9]+)') | ForEach-Object { $_.Groups[1].Value }) + @('btnConnect', 'btnRefresh', 'btnShowFile', 'btnRunCheck', 'btnTrust') | Sort-Object -Unique
 $missing = @($used | Where-Object { $named -notcontains $_ -or -not $window.FindName($_) })
 Assert ($missing.Count -eq 0) "Every control the code uses is in the window. Missing: $($missing -join ', ')"
+Assert ($window.FindName('cmbNode').Width -ge 280 -and $window.Width -ge 1080) 'The node box is wide enough for a planned name and IP address.'
+Assert ($window.FindName('cmbConnectBy').SelectedItem.Content -eq 'Name' -and $window.FindName('chkAuto').IsChecked -eq $true) 'The window connects by name and checks every 60 seconds by default.'
+Assert ($source.Contains('$AutoTimer.Add_Tick({ if (-not $script:Job -and $script:AutoReady) { Start-TsSnapshot } })') -and $source.Contains('if ($ui.chkAuto.IsChecked) { $AutoTimer.Start() }')) 'Automatic checks start with the window but wait for a first Connect and check, so they never ask for a password on their own.'
 $window.Left = -3000; $window.Top = 0; $window.ShowActivated = $false; $window.ShowInTaskbar = $false
 $window.Show()
 try {
-    foreach ($width in 1000, 700) {
+    foreach ($width in 1080, 1000, 700) {
         $window.Width = $width
         $window.UpdateLayout()
         $panel = $window.FindName('panelConnection')
         Assert ($panel.ActualWidth -gt 0 -and $panel.ActualWidth -le $width - 40) "The connection bar fits the window at width $width."
+        $rowTops = @()
         foreach ($child in $panel.Children) {
             $bounds = $child.TransformToAncestor($panel).TransformBounds([Windows.Rect]::new($child.RenderSize))
+            $rowTops += [Math]::Round($bounds.Bottom)
             Assert ($bounds.Left -ge 0 -and $bounds.Right -le $panel.ActualWidth + 0.5) "Connection bar controls wrap inside the window at width $width."
         }
+        if ($width -eq 1080) { Assert (@($rowTops | Sort-Object -Unique).Count -eq 1) 'At the default width the whole connection bar is one row.' }
     }
 }
 finally { $window.Close() }

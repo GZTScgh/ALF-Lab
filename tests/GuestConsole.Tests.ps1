@@ -1,6 +1,6 @@
 ﻿# Run in an approved STA PowerShell session. UI/state and mocked delivery only; no guest configuration is launched.
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider
 $script:Passed = 0
 function Assert($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -60,6 +60,48 @@ foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=1}, @{Role='Nod
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
+$dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-GuestDestructiveDialog' }, $true)[0]
+. ([scriptblock]::Create($dialogFn.Extent.Text))
+$dialog = New-GuestDestructiveDialog 'AzL2104Node1'
+$cancel = $dialog.FindName('btnCancel'); $erase = $dialog.FindName('btnErase')
+Assert ($dialog.FindName('txtTarget').Text -match 'THIS node: AzL2104Node1$') 'The red warning names the node whose disks will be erased.'
+Assert ($cancel.IsDefault -and $cancel.IsCancel -and -not $erase.IsDefault -and -not $erase.IsCancel) 'Enter and Esc choose Cancel; only an explicit Erase click continues.'
+Assert ($erase.Background.Color.R -ge 0xC0 -and $erase.Background.Color.G -lt 0x40 -and $erase.Foreground.Color -eq [Windows.Media.Colors]::White) 'The erase button is red with white text.'
+$flash = $dialog.FindName('banner').Background
+Assert ($flash.HasAnimatedProperties -and [object]::ReferenceEquals($flash, $dialog.FindName('frame').BorderBrush)) 'The red banner and frame flash together.'
+$dialog.WindowStartupLocation = 'Manual'; $dialog.Left = -3000; $dialog.Top = 0; $dialog.ShowActivated = $false
+$dialog.Show()
+try {
+    $dialog.UpdateLayout()
+    Assert ($dialog.ActualWidth -le 1000 -and $dialog.ActualHeight -le 700) 'The red warning fits a 1024x768 screen.'
+    foreach ($button in $cancel, $erase) {
+        $bounds = $button.TransformToAncestor($dialog.Content).TransformBounds([Windows.Rect]::new($button.RenderSize))
+        Assert ($bounds.Left -ge 0 -and $bounds.Right -le $dialog.Content.ActualWidth -and $bounds.Width -gt 0) 'Both warning buttons are fully visible.'
+    }
+}
+finally { $dialog.Close() }
+function Get-DestructiveChoice([string]$ButtonName) {
+    $state = @{ Dialog = (New-GuestDestructiveDialog 'AzL2104Node1'); Button = $ButtonName; TimedOut = $false; Guard = (New-Object Windows.Threading.DispatcherTimer) }
+    $state.Dialog.WindowStartupLocation = 'Manual'; $state.Dialog.Left = -3000; $state.Dialog.Top = 0
+    $state.Guard.Interval = [TimeSpan]::FromSeconds(15)
+    $state.Guard.Add_Tick({ $state.Guard.Stop(); $state.TimedOut = $true; $state.Dialog.Close() }.GetNewClosure())
+    # Invoke through UI Automation so the real button click path (including IsCancel) runs.
+    $state.Dialog.Add_ContentRendered({
+        $peer = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($state.Dialog.FindName($state.Button))
+        [Windows.Automation.Provider.IInvokeProvider].GetMethod('Invoke').Invoke($peer.GetPattern('Invoke'), $null) | Out-Null
+    }.GetNewClosure())
+    $state.Guard.Start()
+    $result = $state.Dialog.ShowDialog()
+    $state.Guard.Stop()
+    if ($state.TimedOut) { throw "The red warning did not respond to $ButtonName." }
+    [bool]$result
+}
+Assert ((Get-DestructiveChoice 'btnErase') -eq $true) 'Only Erase disks and configure lets the destructive step run.'
+Assert ((Get-DestructiveChoice 'btnCancel') -eq $false) 'Cancel - keep my disks runs nothing.'
+$startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
+$confirmStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-GuestDestructiveStep' }, $true)[0].Extent.Text
+Assert ($startStep.Contains('-not (Confirm-GuestDestructiveStep)') -and -not $startStep.Contains("'Destructive disk cleanup', 'YesNo', 'Warning'")) 'Configure this node asks with the red STOP window instead of the yellow warning.'
+Assert ($confirmStep.Contains('$dialog.Owner = $window') -and $confirmStep.Contains("'YesNo', 'Stop', 'No')")) 'If the red window cannot open, the fallback warning uses the Stop icon with No as the default.'
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
@@ -72,8 +114,9 @@ Assert ($ui.txtArcValues.IsReadOnly -and $ui.txtTimeStatus.IsReadOnly) 'Arc valu
 $targetBox = $details.FindName('txtTargetVersion')
 Assert ($targetBox.Parent.Children[0].Text -match '^Target version \(next Arc run\)') 'Name the node override as the target version for the next Arc run.'
 foreach ($help in $ui.txtTargetVersionHelp.Text, $targetBox.ToolTip.Text) {
-    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.50\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
-    Assert ($help -notmatch '\b12\.260[0-4]\.' -and $help -match 'list') 'Point to the version list instead of out-of-support examples.'
+    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.57\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
+    Assert ($help -notmatch '\b12\.260[0-4]\.' -and $help -notmatch '\b12\.2610\.1004\.5[05]\b' -and $help -match 'list') 'Point to the version list instead of out-of-support or replaced examples.'
+    Assert ($help -match 'reject') 'Explain that Arc rejects replaced revisions.'
 }
 Assert ($targetBox -is [Windows.Controls.ComboBox] -and $targetBox.IsEditable) 'Target version is a drop-down that still accepts a typed version.'
 Assert ($source.Contains('Get-ALFTargetSolutionVersionChoices $script:NodeTargetVersion') -and $source.Contains('TextBoxBase]::TextChangedEvent')) 'Fill the drop-down from the shared version list and react to typed text.'
@@ -95,6 +138,15 @@ Assert ($script:DetailLogs.Count -eq 1 -and $ui.txtTimeStatus.Foreground.Color -
 $script:TimeFails = $false
 Refresh-GuestNodeDetails
 Assert ($ui.txtTimeStatus.Text -eq 'Source: DCFixture' -and $script:TimeStatusError -eq '') 'A recovered query replaces its stale error on refresh.'
+function Get-ALFGuestArcSettingsText { param($Folder) return "Target version:  12.2610.1004.55`r`nWARNING: 12.2610.1004.55 was replaced by 12.2610.1004.57." }
+Refresh-GuestNodeDetails
+Assert ($ui.txtArcValues.Foreground.Color -eq $Colors.Attention.Color) 'A replaced target version is highlighted in the Arc values panel.'
+function Get-ALFGuestArcSettingsText { param($Folder) return 'Prepared Arc values' }
+Refresh-GuestNodeDetails
+Assert ($ui.txtArcValues.Foreground.Color -eq $Colors.NotDone.Color) 'Arc values without a warning use the normal color again.'
+$startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
+Assert ($startStep.Contains('Get-ALFGuestArcTargetWarning $Here $script:NodeTargetVersion') -and $startStep.Contains('Arc was not started')) 'Arc Run asks before using a replaced target version and logs when it is not started.'
+Assert ($startStep.Contains('$script:NodeTargetVersionRemoved) { $argList += '' -NoTargetSolutionVersion''')) 'A removed node target runs Arc with no target version.'
 $ui.txtArcValues.Text = "Machine:         NodeFixture`r`nTenant ID:       11111111-1111-1111-1111-111111111111`r`nSubscription ID: 22222222-2222-2222-2222-222222222222`r`nResource group:  LabFixtureRG`r`nRegion:          southcentralus`r`nTarget version:  (Choose when the script runs)"
 $ui.txtTimeStatus.Text = "Leap Indicator: 0(no warning)`r`nStratum: 3`r`nPrecision: -23`r`nRoot Delay: 0.001s`r`nRoot Dispersion: 0.002s`r`nReferenceId: 0x0A2C000A`r`nLast Successful Sync Time: 11/21/2026 9:00:00 PM`r`nSource: DCFixture`r`nPoll Interval: 10 (1024s)"
 foreach ($width in 960, 1236) {
@@ -111,16 +163,19 @@ Assert ($source.Contains('Refresh-GuestNodeDetails') -and $source.Contains('Upda
 
 $ui.txtTargetVersion = $details.FindName('txtTargetVersion')
 $ui.btnApplyTargetVersion = $details.FindName('btnApplyTargetVersion')
+$ui.btnRemoveTargetVersion = $details.FindName('btnRemoveTargetVersion')
 $script:Processes = @{}
 $script:Cards = @{ Arc=@{run=$row.FindName('run')} }
 $script:Current = @{ Arc=(New-ALFGuestCheck 'Done' 'Connected') }
 $script:NodeTargetVersion = ''
-foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Apply-GuestTargetVersion') {
+$script:NodeTargetVersionRemoved = $false
+foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-GuestReplacedTargetVersion','Apply-GuestTargetVersion','Remove-GuestTargetVersion') {
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0]
     . ([scriptblock]::Create($definition.Extent.Text))
 }
+Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.1.3'
+$Role = 'Node'; $ALFVersion = '2.1.11'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -141,15 +196,34 @@ try {
     Assert ($saved.TargetSolutionVersionOverride -eq '12.2602.1002.10' -and $saved.Steps.Arc.ResultPath -eq 'receipt') 'Save a trimmed node-only override alongside, not instead of, execution progress.'
     Assert ($ui.txtTargetVersion.Items.Contains('12.2602.1002.10') -and $ui.txtTargetVersion.Text -eq '12.2602.1002.10') 'An applied version missing from the list is added to the drop-down.'
     $script:NodeTargetVersion = ConvertTo-ALFGuestTargetVersion $saved.TargetSolutionVersionOverride
+    function Resolve-GuestReplacedTargetVersion { param($Version) $script:ResolvedVersion = $Version; return Get-ALFTargetSolutionVersionReplacement $Version }
+    $ui.txtTargetVersion.Text = ' 12.2610.1004.55 '
+    Apply-GuestTargetVersion
+    Assert ($script:ResolvedVersion -eq '12.2610.1004.55' -and (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '12.2610.1004.57' -and $ui.txtTargetVersion.Text -eq '12.2610.1004.57') 'Accepting the offer for a replaced version saves and shows the newer revision.'
+    $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-GuestReplacedTargetVersion' }, $true)[0]
+    . ([scriptblock]::Create($definition.Extent.Text))
     $ui.txtTargetVersion.Text = ''
     Apply-GuestTargetVersion
     Assert ((Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '') 'Applying blank removes the pin and preserves the delivered script default.'
+    $ui.txtTargetVersion.Text = '12.2611.1004.10'
+    Apply-GuestTargetVersion
+    Update-GuestTargetVersionEditor
+    Assert ($ui.btnRemoveTargetVersion.IsEnabled) 'Remove is offered while no step is running.'
+    Remove-GuestTargetVersion
+    $saved = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
+    Assert ($saved.TargetSolutionVersionRemoved -eq $true -and $saved.TargetSolutionVersionOverride -eq '' -and $saved.Steps.Arc.ResultPath -eq 'receipt' -and $ui.txtTargetVersion.Text -eq '') 'Remove saves no target version for this node and keeps step progress.'
+    Update-GuestTargetVersionEditor
+    Assert ($ui.btnApplyTargetVersion.IsEnabled -and -not $ui.btnRemoveTargetVersion.IsEnabled -and $script:Cards.Arc.run.IsEnabled) 'While removed, Arc can run without a version and blank Apply can restore the planned version.'
+    Apply-GuestTargetVersion
+    $saved = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
+    Assert ($saved.TargetSolutionVersionRemoved -eq $false -and -not $script:NodeTargetVersionRemoved -and $saved.TargetSolutionVersionOverride -eq '') 'Applying blank after Remove returns to the planned version.'
     $script:Processes = @{ Arc=[pscustomobject]@{HasExited=$false} }
     $ui.txtTargetVersion.Text = '12.2602.1002.11'
     Update-GuestTargetVersionEditor
     $before = (Get-FileHash -LiteralPath $StateFile).Hash
     Apply-GuestTargetVersion
-    Assert (-not $ui.txtTargetVersion.IsEnabled -and -not $ui.btnApplyTargetVersion.IsEnabled -and (Get-FileHash -LiteralPath $StateFile).Hash -eq $before) 'A running step cannot change the persisted or active target.'
+    Remove-GuestTargetVersion
+    Assert (-not $ui.txtTargetVersion.IsEnabled -and -not $ui.btnApplyTargetVersion.IsEnabled -and -not $ui.btnRemoveTargetVersion.IsEnabled -and -not $script:NodeTargetVersionRemoved -and (Get-FileHash -LiteralPath $StateFile).Hash -eq $before) 'A running step cannot change or remove the persisted or active target.'
     $script:Processes = @{}
     function Set-Content {
         param($LiteralPath,$Value,$Encoding,$ErrorAction)
@@ -161,22 +235,34 @@ try {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:Set-Content'
     $Role = 'Admin'
     Save-GuestState
-    Assert (-not (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).PSObject.Properties['TargetSolutionVersionOverride']) 'DC/Admin state never receives a node target-version setting.'
+    $savedAdmin = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
+    Assert (-not $savedAdmin.PSObject.Properties['TargetSolutionVersionOverride'] -and -not $savedAdmin.PSObject.Properties['TargetSolutionVersionRemoved']) 'DC/Admin state never receives a node target-version setting.'
 }
 finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $StateFile -Force }
 
 $runner = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'ALFGuestStepRunner.ps1'), [ref]$tokens, [ref]$errors)
 $runBlock = $runner.FindAll({ param($n) $n -is [Management.Automation.Language.TryStatementAst] }, $true)[0]
 $ResultPath = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetReceipt-' + [guid]::NewGuid().ToString('N') + '.json')
-function 14.Node-ArcRegister.ps1 { param($TargetSolutionVersionOverride='ScriptDefault') $script:ReceivedTarget=$TargetSolutionVersionOverride }
+function 14.Node-ArcRegister.ps1 { param($TargetSolutionVersionOverride='ScriptDefault',[switch]$NoTargetSolutionVersion) $script:ReceivedTarget=$TargetSolutionVersionOverride; $script:ReceivedNoTarget=[bool]$NoTargetSolutionVersion }
 function 12.Node-Configure.ps1 { $script:ConfigureCalls++ }
 try {
+    $NoTargetSolutionVersion = $false
     $ScriptPath = '14.Node-ArcRegister.ps1'; $TargetSolutionVersionOverride = '12.2602.1002.10'; $exitCode=0
     . ([scriptblock]::Create($runBlock.Extent.Text))
-    Assert ($script:ReceivedTarget -eq $TargetSolutionVersionOverride -and $exitCode -eq 0) 'Runner forwards exactly the applied target to Arc, not a rewritten delivered file.'
+    Assert ($script:ReceivedTarget -eq $TargetSolutionVersionOverride -and -not $script:ReceivedNoTarget -and $exitCode -eq 0) 'Runner forwards exactly the applied target to Arc, not a rewritten delivered file.'
     $TargetSolutionVersionOverride = ''
     . ([scriptblock]::Create($runBlock.Extent.Text))
     Assert ($script:ReceivedTarget -eq 'ScriptDefault') 'Blank sends no override argument and leaves the script default intact.'
+    $NoTargetSolutionVersion = $true
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ReceivedNoTarget -and $script:ReceivedTarget -eq 'ScriptDefault' -and $exitCode -eq 0) 'A removed node target reaches Arc as -NoTargetSolutionVersion.'
+    $TargetSolutionVersionOverride = '12.2602.1002.10'; $script:ReceivedNoTarget = $false; $exitCode = 0
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($exitCode -eq 1 -and -not $script:ReceivedNoTarget) 'An override and a removed target together are refused.'
+    $ScriptPath = '12.Node-Configure.ps1'; $TargetSolutionVersionOverride = ''; $script:ConfigureCalls=0; $exitCode = 0
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ConfigureCalls -eq 0 -and $exitCode -eq 1) 'The no-target switch cannot reach another guest step.'
+    $NoTargetSolutionVersion = $false
     $ScriptPath = '12.Node-Configure.ps1'; $TargetSolutionVersionOverride = '12.2602.1002.10'; $script:ConfigureCalls=0
     . ([scriptblock]::Create($runBlock.Extent.Text))
     Assert ($script:ConfigureCalls -eq 0 -and $exitCode -eq 1) 'Override arguments cannot reach destructive node configuration or another guest step.'

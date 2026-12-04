@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.3   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.11   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,7 +23,7 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.1.3"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.1.11"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
@@ -440,9 +440,9 @@ function Get-ALFImagePlanRows {
     }
     [pscustomobject]@{
         Key = 'TargetSolutionVersion'; Group = '4. Azure Local cluster'; Label = 'Target solution version (optional)'; Value = ''
-        Description = 'OPTIONAL. The Azure Local solution version the nodes are brought to when they register with Azure Arc (script 14), so you can plan to roll forward to a newer release without downloading a different ISO. Pick a supported version from the drop-down list (newest first) or type one. Format Major.YYMM.Build.Revision: in 12.2610.1004.50, 12 is the major line (OS 26100 / 24H2), 2610 is the October 2026 release train, 1004 is the build family and 50 is the revision. For a release newer than the list, copy the full version from the Microsoft Learn page Azure Local release information - do not guess the build or revision. Leave it blank to pick from a list on each node when script 14 runs. The Node Console box Target version (next Arc run) overrides it on one node.'
-        Example = '12.2610.1004.50'; Pattern = '^[0-9]+(\.[0-9]+){3}$'
-        Hint = 'Pick from the list (blank = pick on the node), or type four numbers like 12.2610.1004.50 (Major.YYMM.Build.Revision)'
+        Description = 'OPTIONAL. The Azure Local solution version the nodes are brought to when they register with Azure Arc (script 14), so you can plan to roll forward to a newer release without downloading a different ISO. Pick a supported version from the drop-down list (newest first) or type one. Format Major.YYMM.Build.Revision: in 12.2610.1004.57, 12 is the major line (OS 26100 / 24H2), 2610 is the October 2026 release train, 1004 is the build family and 57 is the revision. When Microsoft re-releases a build with a higher revision, Arc registration rejects the older one (Given TargetSolutionVersion ... is not valid), so always use the newest revision. For a release newer than the list, copy the full version from the Microsoft Learn page Azure Local release information - do not guess the build or revision. Leave it blank to pick from a list on each node when script 14 runs. The Node Console box Target version (next Arc run) overrides it on one node.'
+        Example = '12.2610.1004.57'; Pattern = '^[0-9]+(\.[0-9]+){3}$'
+        Hint = 'Pick from the list (blank = pick on the node), or type four numbers like 12.2610.1004.57 (Major.YYMM.Build.Revision). Replaced revisions are rejected by Arc.'
         UsedIn = '14.Node-ArcRegister.ps1'
         DifferentFrom = ''; Type = 'optional'; Command = ''; Private = $false
     }
@@ -454,12 +454,13 @@ function Initialize-ALFImagePlan($Plan) {
     if ($release -and [string]$release.Description -like '*\AzureLocal-<release>.iso; an ISO*') {
         $release.Description = (Get-ALFImagePlanRows | Where-Object Key -eq 'AzureLocalImageRelease').Description
     }
-    #Plans saved before the version drop-down cite unsupported example versions - refresh that help text
+    #Plans saved before 2.1.5 cite unsupported or replaced example versions - refresh that help text
     $target = @($Plan.Values | Where-Object Key -eq 'TargetSolutionVersion') | Select-Object -First 1
-    if ($target -and [string]$target.Description -like '*Other published examples: 12.2604.1003.1006*') {
+    if ($target -and ([string]$target.Description -like '*Other published examples: 12.2604.1003.1006*' -or [string]$target.Description -like '*in 12.2610.1004.50, 12 is the major line*')) {
         $current = Get-ALFImagePlanRows | Where-Object Key -eq 'TargetSolutionVersion'
         $target.Description = $current.Description
         $target.Hint = $current.Hint
+        if ($target.PSObject.Properties['Example']) { $target.Example = $current.Example }
     }
     #Plans from 2.0.23 and older have no image-release or target-version rows - add them after the cluster name
     $missing = @(Get-ALFImagePlanRows | Where-Object { $key = $_.Key; -not ($Plan.Values | Where-Object Key -eq $key) })
@@ -713,7 +714,8 @@ function Update-LabSizingStatus {
         $row = $items | Where-Object Key -eq $field.Key | Select-Object -First 1
         if ($row) {
             $number = 0
-            $row.Status = if ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $field.Minimum) { 'OK' } else { 'Invalid sizing' }
+            $row.Status = if (-not ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $field.Minimum)) { 'Invalid sizing' }
+                elseif ($field.Recommended -and $number -lt $field.Recommended) { 'Below recommended' } else { 'OK' }
             $row.Hint = $field.Detail
         }
     }
@@ -829,6 +831,11 @@ function Test-Values([switch]$Quiet) {
         elseif ($other -and $other.Value -and ($i.Value -eq $other.Value)) {
             $i.Status = "Duplicate"; $problems++
             if (-not $Quiet) { Write-Log "INVALID  $($i.Label) can't be the same as $($other.Label) ('$($i.Value)')" }
+        }
+        elseif ($i.Key -eq "TargetSolutionVersion" -and (Get-ALFTargetSolutionVersionWarning $i.Value)) {
+            #LEARN: Microsoft re-releases a build with a higher revision; the Arc bootstrap then rejects the older revision
+            $i.Status = "Check rule"; $problems++
+            if (-not $Quiet) { Write-Log "INVALID  $($i.Label): $(Get-ALFTargetSolutionVersionWarning $i.Value)" }
         }
         elseif ($i.Key -eq "TimeZone" -and -not (Get-TimeZone -ListAvailable | Where-Object Id -eq $i.Value)) {
             #LEARN: Set-TimeZone only accepts an exact Windows ID from Get-TimeZone -ListAvailable

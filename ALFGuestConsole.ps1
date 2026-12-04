@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.1.3
+# Version: ALF Lab Builder 2.1.11
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.1.3'
+$ALFVersion = '2.1.11'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -62,7 +62,10 @@ function Write-GuestLog([string]$Text) {
 }
 function Save-GuestState {
     $state = [ordered]@{ Role=$Role; Version=$ALFVersion; SchemaVersion=2; Steps=$script:Records }
-    if ($Role -eq 'Node') { $state.TargetSolutionVersionOverride = $script:NodeTargetVersion }
+    if ($Role -eq 'Node') {
+        $state.TargetSolutionVersionOverride = $script:NodeTargetVersion
+        $state.TargetSolutionVersionRemoved = [bool]$script:NodeTargetVersionRemoved
+    }
     $temp = $StateFile + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $temp -Encoding UTF8 -ErrorAction Stop
@@ -76,23 +79,55 @@ function Update-GuestTargetVersionEditor {
     $busy = @($script:Processes.Values | Where-Object { -not $_.HasExited }).Count -gt 0
     $dirty = $ui.txtTargetVersion.Text.Trim() -cne $script:NodeTargetVersion
     $ui.txtTargetVersion.IsEnabled = -not $busy
-    $ui.btnApplyTargetVersion.IsEnabled = -not $busy -and $dirty
+    #While removed, Apply with blank text restores the delivered script default.
+    $ui.btnApplyTargetVersion.IsEnabled = -not $busy -and ($dirty -or $script:NodeTargetVersionRemoved)
+    $ui.btnRemoveTargetVersion.IsEnabled = -not $busy -and -not $script:NodeTargetVersionRemoved
     $script:Cards.Arc.run.IsEnabled = -not $busy -and -not $dirty -and $script:Current.Arc.RunAllowed
-    $script:Cards.Arc.run.ToolTip = if ($dirty) { 'Apply the target version change or restore the saved text before running Arc.' } elseif ($script:Current.Arc.RunAllowed) { 'Run Arc with the displayed target version.' } else { $script:Current.Arc.Detail }
+    $script:Cards.Arc.run.ToolTip = if ($dirty) { 'Apply the target version change or restore the saved text before running Arc.' } elseif (-not $script:Current.Arc.RunAllowed) { $script:Current.Arc.Detail } elseif ($script:NodeTargetVersionRemoved) { 'Run Arc with no target version (removed on this node); pick one from the list when the script runs.' } else { 'Run Arc with the displayed target version.' }
+}
+function Resolve-GuestReplacedTargetVersion([string]$Version) {
+    $newer = Get-ALFTargetSolutionVersionReplacement $Version
+    if (-not $newer) { return $Version }
+    $message = "$(Get-ALFTargetSolutionVersionWarning $Version)`n`nSave $newer instead?`n`nYes = save $newer (recommended)`nNo = save $Version anyway"
+    if ([Windows.MessageBox]::Show($window, $message, 'Replaced target version', 'YesNo', 'Warning', 'Yes') -eq 'Yes') { return $newer }
+    return $Version
 }
 function Apply-GuestTargetVersion {
     if (@($script:Processes.Values | Where-Object { -not $_.HasExited }).Count) { Write-GuestLog 'Wait for the current step window to close before changing the target version.'; return }
     $previous = $script:NodeTargetVersion
+    $previousRemoved = $script:NodeTargetVersionRemoved
     try {
-        $script:NodeTargetVersion = ConvertTo-ALFGuestTargetVersion $ui.txtTargetVersion.Text
+        $script:NodeTargetVersion = Resolve-GuestReplacedTargetVersion (ConvertTo-ALFGuestTargetVersion $ui.txtTargetVersion.Text)
+        $script:NodeTargetVersionRemoved = $false
         Save-GuestState
         if ($script:NodeTargetVersion -and -not $ui.txtTargetVersion.Items.Contains($script:NodeTargetVersion)) { $ui.txtTargetVersion.Items.Add($script:NodeTargetVersion) | Out-Null }
         $ui.txtTargetVersion.Text = $script:NodeTargetVersion
-        Write-GuestLog 'Target version saved on this node for the next Arc run. Blank uses the delivered script default; no registration or update was started.'
+        Write-GuestLog 'Target version saved on this node for the next Arc run. Blank uses the version planned in the Planning Console (if any); no registration or update was started.'
     }
     catch {
         $script:NodeTargetVersion = $previous
+        $script:NodeTargetVersionRemoved = $previousRemoved
         $message = "Target version was not saved: $($_.Exception.Message)"
+        Write-GuestLog $message
+        [Windows.MessageBox]::Show($window, $message, 'Target version', 'OK', 'Warning') | Out-Null
+    }
+    Refresh-GuestStatus
+}
+function Remove-GuestTargetVersion {
+    if (@($script:Processes.Values | Where-Object { -not $_.HasExited }).Count) { Write-GuestLog 'Wait for the current step window to close before changing the target version.'; return }
+    $previous = $script:NodeTargetVersion
+    $previousRemoved = $script:NodeTargetVersionRemoved
+    try {
+        $script:NodeTargetVersion = ''
+        $script:NodeTargetVersionRemoved = $true
+        Save-GuestState
+        $ui.txtTargetVersion.Text = ''
+        Write-GuestLog 'Target version removed on this node. The next Arc run sends no version and offers a list to pick from, even if one was planned. Apply a version (or blank) to undo; nothing was started.'
+    }
+    catch {
+        $script:NodeTargetVersion = $previous
+        $script:NodeTargetVersionRemoved = $previousRemoved
+        $message = "Target version was not removed: $($_.Exception.Message)"
         Write-GuestLog $message
         [Windows.MessageBox]::Show($window, $message, 'Target version', 'OK', 'Warning') | Out-Null
     }
@@ -147,18 +182,41 @@ function Start-GuestAzureCliInstall {
     }
     catch { Write-GuestLog "Could not start the Azure CLI install: $($_.Exception.Message). Run this in PowerShell instead: $AzureCliWinget" }
 }
-function Set-GuestConsoleDisplay([bool]$ShowWarning = $false) {
+function Update-GuestDisplayButtons {
+    if ($Role -eq 'Node') { return }
+    $size = @()
+    try { $size = @(Get-ALFGuestDisplaySize) } catch { }
+    $choices = @{ btnDisplay = @(1600, 900); btnDisplay1080 = @(1920, 1080) }
+    foreach ($name in $choices.Keys) {
+        $selected = $size.Count -eq 2 -and $size[0] -eq $choices[$name][0] -and $size[1] -eq $choices[$name][1]
+        $ui[$name].Tag = if ($selected) { 'Selected' } else { $null }
+    }
+    $minutes = -1
+    try { $minutes = Get-ALFGuestDisplayTimeoutMinutes } catch { }
+    $ui.btnDisplayTimeout.Tag = if ($minutes -eq 120) { 'Selected' } else { $null }
+}
+function Set-GuestConsoleDisplay([int]$Width = 1600, [int]$Height = 900, [bool]$ShowWarning = $false) {
     try {
-        Write-GuestLog (Set-ALFGuestDisplayResolution $Role)
+        Write-GuestLog (Set-ALFGuestDisplayResolution $Role $Width $Height)
         $work = [Windows.SystemParameters]::WorkArea
         $window.Width = [Math]::Min(1300, $work.Width)
         $window.Height = [Math]::Min(850, $work.Height)
     }
     catch {
-        $message = "Optional display restore skipped: $($_.Exception.Message)"
+        $message = "Display change skipped: $($_.Exception.Message)"
         Write-GuestLog $message
         if ($ShowWarning) { [Windows.MessageBox]::Show($window, $message, 'Display setting', 'OK', 'Warning') | Out-Null }
     }
+    Update-GuestDisplayButtons
+}
+function Set-GuestDisplayTimeout([bool]$ShowWarning = $false) {
+    try { Write-GuestLog (Set-ALFGuestDisplayTimeout $Role 120) }
+    catch {
+        $message = "Display timeout not changed: $($_.Exception.Message)"
+        Write-GuestLog $message
+        if ($ShowWarning) { [Windows.MessageBox]::Show($window, $message, 'Display setting', 'OK', 'Warning') | Out-Null }
+    }
+    Update-GuestDisplayButtons
 }
 function Test-GuestScript($Task) {
     $path = Join-Path $Here $Task.Script
@@ -200,8 +258,8 @@ function Set-GuestCardState($Card, $Check) {
 }
 function Refresh-GuestNodeDetails {
     try {
-        $ui.txtArcValues.Text = Get-ALFGuestArcSettingsText $Here $script:NodeTargetVersion
-        $ui.txtArcValues.Foreground = $Colors.NotDone
+        $ui.txtArcValues.Text = Get-ALFGuestArcSettingsText $Here $script:NodeTargetVersion $script:NodeTargetVersionRemoved
+        $ui.txtArcValues.Foreground = if ($ui.txtArcValues.Text.Contains("`nWARNING: ")) { $Colors.Attention } else { $Colors.NotDone }
         $script:ArcValuesError = ''
     }
     catch {
@@ -237,11 +295,96 @@ function Refresh-GuestStatus {
         $card.open.IsEnabled = Test-Path -LiteralPath (Join-Path $Here $task.Script)
         if ($check.State -eq 'Done') { $done++ }
     }
-    $ui.btnDisplay.IsEnabled = -not $busy
+    foreach ($name in 'btnDisplay','btnDisplay1080','btnDisplayTimeout') { $ui[$name].IsEnabled = -not $busy }
+    Update-GuestDisplayButtons
     $ui.txtProgress.Text = "$done of $($Tasks.Count) steps done"
     if ($Role -eq 'Node') {
         Refresh-GuestNodeDetails
         Update-GuestTargetVersionEditor
+    }
+}
+function New-GuestDestructiveDialog([string]$ComputerName) {
+    $dialogXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="STOP - destructive disk cleanup" Width="640" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="15" Background="White">
+  <Border Name="frame" BorderBrush="#C50F1F" BorderThickness="8">
+    <StackPanel>
+      <Border Name="banner" Background="#C50F1F" Padding="16,14">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Grid Name="stopSign" Width="76" Height="76" VerticalAlignment="Center">
+            <Polygon Points="22,0 54,0 76,22 76,54 54,76 22,76 0,54 0,22" Fill="White"/>
+            <Polygon Points="24,5 52,5 71,24 71,52 52,71 24,71 5,52 5,24" Fill="#A4262C"/>
+            <TextBlock Text="STOP" Foreground="White" FontSize="19" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+          <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+            <TextBlock Text="DESTRUCTIVE DISK CLEANUP" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
+            <TextBlock Name="txtTarget" Foreground="White" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <StackPanel Margin="20,16,20,8">
+        <TextBlock TextWrapping="Wrap" FontWeight="SemiBold"
+                   Text="Configure this node removes every storage pool and clears all eligible data disks (every disk that is not boot, system or USB) on this computer. Cleared data cannot be recovered."/>
+        <Border Background="#FDE7E9" BorderBrush="#C50F1F" BorderThickness="2" CornerRadius="4" Padding="12,8" Margin="0,12,0,0">
+          <TextBlock TextWrapping="Wrap" Foreground="#A4262C" FontWeight="Bold"
+                     Text="NEVER run this on a node that is already part of a deployed Azure Local cluster. Only continue on a new node you are building for the first time."/>
+        </Border>
+        <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,12,0,0" Text="Not sure? Choose Cancel. Enter and Esc both cancel."/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="20,8,20,18">
+        <Button Name="btnCancel" Content="Cancel - keep my disks" IsDefault="True" IsCancel="True" MinWidth="200" Height="40" Margin="0,0,10,0" FontWeight="SemiBold"/>
+        <Button Name="btnErase" Content="Erase disks and configure" MinWidth="240" Height="40" Background="#C50F1F" Foreground="White" BorderBrush="#750B1C" FontWeight="Bold">
+          <Button.Template>
+            <ControlTemplate TargetType="Button">
+              <Border Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="2" CornerRadius="3" Padding="14,0">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#A4262C"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="#750B1C"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="Black"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Button.Template>
+        </Button>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $dialog = [Windows.Markup.XamlReader]::Parse($dialogXaml)
+    $dialog.FindName('txtTarget').Text = "This erases data on THIS node: $ComputerName"
+    # One slow pulse per second (well under the 3-flashes-per-second safety limit).
+    $pulse = New-Object Windows.Media.Animation.ColorAnimation
+    $pulse.From = [Windows.Media.Color]::FromRgb(0x75, 0x0B, 0x1C)
+    $pulse.To = [Windows.Media.Color]::FromRgb(0xE8, 0x11, 0x23)
+    $pulse.Duration = [Windows.Duration]::new([TimeSpan]::FromMilliseconds(500))
+    $pulse.AutoReverse = $true
+    $pulse.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $flash = New-Object Windows.Media.SolidColorBrush $pulse.From
+    $dialog.FindName('banner').Background = $flash
+    $dialog.FindName('frame').BorderBrush = $flash
+    $flash.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $pulse)
+    $dialog.FindName('btnErase').Add_Click({ param($s) [Windows.Window]::GetWindow($s).DialogResult = $true })
+    $dialog.Add_Loaded({
+        param($s)
+        $s.FindName('btnCancel').Focus() | Out-Null
+        try { [System.Media.SystemSounds]::Hand.Play() } catch { }
+    })
+    $dialog
+}
+function Confirm-GuestDestructiveStep {
+    try {
+        $dialog = New-GuestDestructiveDialog $env:COMPUTERNAME
+        $dialog.Owner = $window
+        return [bool]$dialog.ShowDialog()
+    }
+    catch {
+        Write-GuestLog "The red warning window could not open ($($_.Exception.Message)); using a standard warning."
+        $message = "STOP: this removes storage pools and clears eligible data disks on THIS node ($env:COMPUTERNAME). Never run it on a deployed cluster.`n`nErase the disks and configure this node?"
+        return ([Windows.MessageBox]::Show($window, $message, 'STOP - destructive disk cleanup', 'YesNo', 'Stop', 'No') -eq 'Yes')
     }
 }
 function Start-GuestStep([string]$Id) {
@@ -260,9 +403,16 @@ function Start-GuestStep([string]$Id) {
         $titles = @($Tasks | Where-Object Id -in $missing | ForEach-Object Title)
         if ([Windows.MessageBox]::Show($window, "These steps are not done yet:`n$($titles -join "`n")`n`nRun this step anyway?", 'Earlier steps incomplete', 'YesNo', 'Warning') -ne 'Yes') { return }
     }
-    if ($task.Destructive) {
-        $message = 'This removes storage pools and clears eligible data disks on THIS node. Never run it on a deployed cluster. Continue?'
-        if ([Windows.MessageBox]::Show($window, $message, 'Destructive disk cleanup', 'YesNo', 'Warning') -ne 'Yes') { return }
+    if ($Role -eq 'Node' -and $Id -eq 'Arc') {
+        $targetWarning = try { Get-ALFGuestArcTargetWarning $Here $script:NodeTargetVersion $script:NodeTargetVersionRemoved } catch { '' }
+        if ($targetWarning -and [Windows.MessageBox]::Show($window, "$targetWarning`n`nChange 'Target version (next Arc run)' and Apply first.`n`nRun Arc registration anyway?", 'Replaced target version', 'YesNo', 'Warning', 'No') -ne 'Yes') {
+            Write-GuestLog "Arc was not started: $targetWarning"
+            return
+        }
+    }
+    if ($task.Destructive -and -not (Confirm-GuestDestructiveStep)) {
+        Write-GuestLog 'Cancelled the destructive disk cleanup. Nothing was run and no disks were changed.'
+        return
     }
     $resultPath = Join-Path $Here ("ALFGuestConsole-$Role-$Id-" + [guid]::NewGuid().ToString('N') + '.json')
     $script:Records[$Id] = @{ Started=(Get-Date).ToString('o'); ResultPath=$resultPath }
@@ -271,7 +421,8 @@ function Start-GuestStep([string]$Id) {
         if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw 'ALFGuestStepRunner.ps1 is missing.' }
         Save-GuestState
         $argList = "-NoProfile -STA -File `"$runner`" -ScriptPath `"$(Join-Path $Here $task.Script)`" -ResultPath `"$resultPath`""
-        if ($Role -eq 'Node' -and $Id -eq 'Arc' -and $script:NodeTargetVersion) {
+        if ($Role -eq 'Node' -and $Id -eq 'Arc' -and $script:NodeTargetVersionRemoved) { $argList += ' -NoTargetSolutionVersion' }
+        elseif ($Role -eq 'Node' -and $Id -eq 'Arc' -and $script:NodeTargetVersion) {
             $target = ConvertTo-ALFGuestTargetVersion $script:NodeTargetVersion
             $argList += " -TargetSolutionVersionOverride `"$target`""
         }
@@ -300,6 +451,7 @@ $script:Current = @{}
 $script:ArcValuesError = ''
 $script:TimeStatusError = ''
 $script:NodeTargetVersion = ''
+$script:NodeTargetVersionRemoved = $false
 if (Test-Path -LiteralPath $StateFile) {
     try {
         $saved = Get-Content -LiteralPath $StateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -307,6 +459,11 @@ if (Test-Path -LiteralPath $StateFile) {
         if ($Role -eq 'Node' -and $saved.PSObject.Properties['TargetSolutionVersionOverride']) {
             if ($saved.TargetSolutionVersionOverride -isnot [string]) { throw 'Saved node target version must be text.' }
             $script:NodeTargetVersion = ConvertTo-ALFGuestTargetVersion $saved.TargetSolutionVersionOverride
+        }
+        if ($Role -eq 'Node' -and $saved.PSObject.Properties['TargetSolutionVersionRemoved']) {
+            if ($saved.TargetSolutionVersionRemoved -isnot [bool]) { throw 'Saved node target-version removal must be true or false.' }
+            if ($saved.TargetSolutionVersionRemoved -and $script:NodeTargetVersion) { throw 'Saved node target version cannot be both set and removed.' }
+            $script:NodeTargetVersionRemoved = $saved.TargetSolutionVersionRemoved
         }
         foreach ($id in $script:Records.Keys) {
             $record = $script:Records[$id]
@@ -326,8 +483,38 @@ $next = @{
 }[$Role]
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ALF Guest Console" Width="1300" Height="850"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="15" Background="#F3F3F3">
+  <Window.Resources>
+    <Style x:Key="DisplayChoice" TargetType="Button">
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Selected">
+          <Setter Property="Background" Value="#0B5394"/>
+          <Setter Property="BorderBrush" Value="#073763"/>
+          <Setter Property="Foreground" Value="White"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="Button">
+                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"/>
+                </Border>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions><Condition Property="Tag" Value="Selected"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+          <Setter Property="Background" Value="#0E66B5"/>
+        </MultiTrigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions><Condition Property="Tag" Value="Selected"/><Condition Property="IsEnabled" Value="False"/></MultiTrigger.Conditions>
+          <Setter Property="Opacity" Value="0.6"/>
+        </MultiTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
       <WrapPanel>
@@ -347,7 +534,12 @@ $next = @{
         <Button Name="btnFolder" Content="Open scripts folder" Width="175" Margin="0,0,8,0"/>
         <Button Name="btnTroubleshooter" Content="Deployment troubleshooter" Width="215" Margin="0,0,8,0" Visibility="Collapsed"
                 ToolTip="Open the read-only Azure Local deployment troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) in its own window. It only runs checks on this node."/>
-        <Button Name="btnDisplay" Content="1600 x 900 display" Width="165" ToolTip="Set this desktop to 1600 x 900 when supported."/>
+        <Button Name="btnDisplay" Content="1600 x 900 display" Width="165" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set this desktop to 1600 x 900 when supported. The button turns blue while the desktop is 1600 x 900."/>
+        <Button Name="btnDisplay1080" Content="1920 x 1080 display" Width="175" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set this desktop to 1920 x 1080 when supported. The button turns blue while the desktop is 1920 x 1080."/>
+        <Button Name="btnDisplayTimeout" Content="Turn off display: 2 hours" Width="205" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set 'Turn off the display' in the active power plan to 2 hours (powercfg /change monitor-timeout-ac 120 and monitor-timeout-dc 120), so the screen does not go dark after a few minutes. The button turns blue while it is 2 hours."/>
       </WrapPanel>
       <TextBox Name="txtLog" Grid.Row="2" IsReadOnly="True" FontFamily="Consolas" FontSize="13"
                TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#FFFFFF"/>
@@ -390,20 +582,22 @@ $NodeDetailsXaml = @'
       <TextBox Name="txtArcValues" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
                FontFamily="Consolas" FontSize="13" TextWrapping="Wrap"/>
       <Grid Margin="0,6,0,0">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <TextBlock Text="Target version (next Arc run):" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0"/>
         <ComboBox Name="txtTargetVersion" Grid.Column="1" FontFamily="Consolas" FontSize="13" Height="26" IsEditable="True" IsTextSearchEnabled="True">
           <ComboBox.ToolTip>
-            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  50   = revision; a re-release gets a higher number&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.50&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank = the version planned in the Planning Console, or a list to pick from if none was planned."/>
+            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  57   = revision; a re-release gets a higher number and Arc rejects the old one&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.57&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank + Apply = the version planned in the Planning Console, or a list to pick from if none was planned.&#x0a;Remove = no target version on this node, even if one was planned; Arc offers a list to pick from."/>
           </ComboBox.ToolTip>
           <ComboBox.ItemTemplate><DataTemplate><TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="{Binding}"/><Style.Triggers>
             <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - planned version, or pick when Arc runs)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
           </Style.Triggers></Style></TextBlock.Style></TextBlock></DataTemplate></ComboBox.ItemTemplate>
         </ComboBox>
-        <Button Name="btnApplyTargetVersion" Grid.Column="2" Content="Apply" Width="65" Height="26" Margin="6,0,0,0"/>
+        <Button Name="btnApplyTargetVersion" Grid.Column="2" Content="Apply" Width="56" Height="26" Margin="6,0,0,0"/>
+        <Button Name="btnRemoveTargetVersion" Grid.Column="3" Content="Remove" Width="64" Height="26" Margin="4,0,0,0"
+                ToolTip="Remove the target version on this node now. The next Arc run sends no version and offers a list to pick from, even if the Planning Console planned one. Apply a version (or blank) to undo."/>
       </Grid>
       <TextBlock Name="txtTargetVersionHelp" FontSize="12" Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"
-                 Text="Pick from the list or type 12.YYMM.Build.Revision, e.g. 12.2610.1004.50 (2610 = Oct 2026). For a newer release, copy the full version from Microsoft Learn 'Azure Local release information'. Blank = the planned version, or pick from a list."/>
+                 Text="Pick from the list or type 12.YYMM.Build.Revision (e.g. 12.2610.1004.57). Arc rejects replaced revisions; find new ones in 'Azure Local release information'. Blank = planned version; Remove = pick from a list when Arc runs."/>
     </StackPanel>
   </Border>
   <Border Grid.Column="1" BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="6,0,0,0">
@@ -465,7 +659,7 @@ $ui.txtTitle.Text = $window.Title
 $ui.txtVersion.Text = "v$ALFVersion"
 $ui.txtMachine.Text = "$env:COMPUTERNAME | $roleTitle | Scripts: $Here"
 $ui.txtNext.Text = $next
-if ($Role -eq 'Node') { $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnTroubleshooter.Visibility = 'Visible' }
+if ($Role -eq 'Node') { $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnDisplay1080.Visibility = 'Collapsed'; $ui.btnDisplayTimeout.Visibility = 'Collapsed'; $ui.btnTroubleshooter.Visibility = 'Visible' }
 $count = 0
 foreach ($task in $Tasks) {
     $count++
@@ -485,12 +679,13 @@ foreach ($task in $Tasks) {
 }
 if ($Role -eq 'Node') {
     $details = [Windows.Markup.XamlReader]::Parse($NodeDetailsXaml)
-    foreach ($name in 'txtArcValues','txtTimeStatus','txtTargetVersion','btnApplyTargetVersion') { $ui[$name] = $details.FindName($name) }
+    foreach ($name in 'txtArcValues','txtTimeStatus','txtTargetVersion','btnApplyTargetVersion','btnRemoveTargetVersion') { $ui[$name] = $details.FindName($name) }
     foreach ($choice in Get-ALFTargetSolutionVersionChoices $script:NodeTargetVersion) { $ui.txtTargetVersion.Items.Add($choice) | Out-Null }
     $ui.txtTargetVersion.Text = $script:NodeTargetVersion
     $ui.txtTargetVersion.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [Windows.Controls.TextChangedEventHandler]{ Update-GuestTargetVersionEditor })
     $ui.txtTargetVersion.Add_SelectionChanged({ $window.Dispatcher.BeginInvoke([action]{ Update-GuestTargetVersionEditor }) | Out-Null })
     $ui.btnApplyTargetVersion.Add_Click({ Apply-GuestTargetVersion })
+    $ui.btnRemoveTargetVersion.Add_Click({ Remove-GuestTargetVersion })
     $ui.panelTasks.Children.Add($details) | Out-Null
 }
 if ($Role -eq 'Admin') {
@@ -508,7 +703,9 @@ if ($Role -eq 'Admin') {
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
-$ui.btnDisplay.Add_Click({ Set-GuestConsoleDisplay $true })
+$ui.btnDisplay.Add_Click({ Set-GuestConsoleDisplay 1600 900 $true })
+$ui.btnDisplay1080.Add_Click({ Set-GuestConsoleDisplay 1920 1080 $true })
+$ui.btnDisplayTimeout.Add_Click({ Set-GuestDisplayTimeout $true })
 $ui.btnTroubleshooter.Add_Click({ Start-GuestTroubleshooter })
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(10)
