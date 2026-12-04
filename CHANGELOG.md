@@ -3,12 +3,22 @@
 The version goes up with every change. It's shown at the top of the Lab Builder window,
 in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
-## 2.2.0
+Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
+then 2.1.10 to 2.1.99, and only after 2.1.99 comes 2.2.00. The bundled cluster identifier is
+always the four digits (2.1.11 is 2111, 2.2.00 will be 2200).
+
+## 2.1.11
+- ALF Admin Console (adm1) and DC console: new **1920 x 1080 display** button next to **1600 x 900 display**. Both test the mode with Windows before applying it and only change the current desktop session; RDP/VMConnect enhanced sessions still show the *choose it in the connection client* warning.
+- The display button that matches the current desktop size turns **blue** (white text); the other one goes back to normal. The highlight follows the real desktop size, so it also updates when the size is changed some other way and is not blue when neither size is in use.
+- New **Turn off display: 2 hours** button: sets *Turn off the display* in the active power plan to 2 hours, plugged in and on battery (`powercfg /change monitor-timeout-ac 120` and `monitor-timeout-dc 120`), so the screen no longer goes dark after a few minutes. It reads the value back, logs the old value, and turns blue while the timeout is 2 hours. It does not change the screen saver, the lock-screen policy or RDP idle limits. The three buttons are hidden on nodes.
+- Versioning: from now on the last part has two digits (see the top of this file). The release first published as 2.2.0 is listed below as 2.1.10.
+- Bundled cluster identifier 2111; retain same-role v2.2.0 (2.1.10) progress and node overrides.
+
+## 2.1.10 (first published as 2.2.0)
 - ADM1 deployment troubleshooter: the **Node** box is about 10 characters wider (290 instead of 210), so a planned name and IP address such as `AzL2200Node1 - 192.168.44.51` is no longer cut off. The window now opens 1080 wide (still shrunk to fit the screen) so the connection bar stays on one row.
 - **Connect by** now defaults to **Name** instead of IP address. Before the nodes join the domain, click **Trust nodes...** once (it already adds both names and IPs) and sign in as the node's local administrator; if this admin station cannot find a node by name, pick **IP address**. The tooltips, remoting hints and **Where are the logs?** say the same.
 - **Check every 60 seconds** is now on by default. Automatic checks wait for the first **Connect and check** and pause if the sign-in is missing, so the window never asks for a password on its own; the box stays ticked.
-- Version 2.2.0 instead of 2.1.10 so the bundled cluster identifier stays four digits.
-- Bundled cluster identifier 2200; retain same-role v2.1.9 progress and node overrides.
+- Shipped as version 2.2.0 with bundled cluster identifier 2200 before the two-digit versioning rule; it is the release between 2.1.9 and 2.1.11. Same-role v2.1.9 progress and node overrides are retained.
 
 ## 2.1.9
 - Planning Console: **Each Azure Local node RAM** is now *recommended* 36 GB instead of a hard minimum. A lower value is allowed for testing: the row shows **Below recommended**, the live sizing summary turns amber with a *below the recommended 36 GB* warning, and **Check values**, saving, host-command copying and rollout are no longer blocked. Below 32 GB the warning also says this is under Microsoft's documented Azure Local minimum of 32 GB per machine. Script 10 shows the same warning when it creates the node VMs. RAM must still be a positive whole number and fit the SuperHost budget.

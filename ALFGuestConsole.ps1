@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.0
+# Version: ALF Lab Builder 2.1.11
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.0'
+$ALFVersion = '2.1.11'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -182,18 +182,41 @@ function Start-GuestAzureCliInstall {
     }
     catch { Write-GuestLog "Could not start the Azure CLI install: $($_.Exception.Message). Run this in PowerShell instead: $AzureCliWinget" }
 }
-function Set-GuestConsoleDisplay([bool]$ShowWarning = $false) {
+function Update-GuestDisplayButtons {
+    if ($Role -eq 'Node') { return }
+    $size = @()
+    try { $size = @(Get-ALFGuestDisplaySize) } catch { }
+    $choices = @{ btnDisplay = @(1600, 900); btnDisplay1080 = @(1920, 1080) }
+    foreach ($name in $choices.Keys) {
+        $selected = $size.Count -eq 2 -and $size[0] -eq $choices[$name][0] -and $size[1] -eq $choices[$name][1]
+        $ui[$name].Tag = if ($selected) { 'Selected' } else { $null }
+    }
+    $minutes = -1
+    try { $minutes = Get-ALFGuestDisplayTimeoutMinutes } catch { }
+    $ui.btnDisplayTimeout.Tag = if ($minutes -eq 120) { 'Selected' } else { $null }
+}
+function Set-GuestConsoleDisplay([int]$Width = 1600, [int]$Height = 900, [bool]$ShowWarning = $false) {
     try {
-        Write-GuestLog (Set-ALFGuestDisplayResolution $Role)
+        Write-GuestLog (Set-ALFGuestDisplayResolution $Role $Width $Height)
         $work = [Windows.SystemParameters]::WorkArea
         $window.Width = [Math]::Min(1300, $work.Width)
         $window.Height = [Math]::Min(850, $work.Height)
     }
     catch {
-        $message = "Optional display restore skipped: $($_.Exception.Message)"
+        $message = "Display change skipped: $($_.Exception.Message)"
         Write-GuestLog $message
         if ($ShowWarning) { [Windows.MessageBox]::Show($window, $message, 'Display setting', 'OK', 'Warning') | Out-Null }
     }
+    Update-GuestDisplayButtons
+}
+function Set-GuestDisplayTimeout([bool]$ShowWarning = $false) {
+    try { Write-GuestLog (Set-ALFGuestDisplayTimeout $Role 120) }
+    catch {
+        $message = "Display timeout not changed: $($_.Exception.Message)"
+        Write-GuestLog $message
+        if ($ShowWarning) { [Windows.MessageBox]::Show($window, $message, 'Display setting', 'OK', 'Warning') | Out-Null }
+    }
+    Update-GuestDisplayButtons
 }
 function Test-GuestScript($Task) {
     $path = Join-Path $Here $Task.Script
@@ -272,7 +295,8 @@ function Refresh-GuestStatus {
         $card.open.IsEnabled = Test-Path -LiteralPath (Join-Path $Here $task.Script)
         if ($check.State -eq 'Done') { $done++ }
     }
-    $ui.btnDisplay.IsEnabled = -not $busy
+    foreach ($name in 'btnDisplay','btnDisplay1080','btnDisplayTimeout') { $ui[$name].IsEnabled = -not $busy }
+    Update-GuestDisplayButtons
     $ui.txtProgress.Text = "$done of $($Tasks.Count) steps done"
     if ($Role -eq 'Node') {
         Refresh-GuestNodeDetails
@@ -459,8 +483,38 @@ $next = @{
 }[$Role]
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ALF Guest Console" Width="1300" Height="850"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="15" Background="#F3F3F3">
+  <Window.Resources>
+    <Style x:Key="DisplayChoice" TargetType="Button">
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Selected">
+          <Setter Property="Background" Value="#0B5394"/>
+          <Setter Property="BorderBrush" Value="#073763"/>
+          <Setter Property="Foreground" Value="White"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="Button">
+                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"/>
+                </Border>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions><Condition Property="Tag" Value="Selected"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+          <Setter Property="Background" Value="#0E66B5"/>
+        </MultiTrigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions><Condition Property="Tag" Value="Selected"/><Condition Property="IsEnabled" Value="False"/></MultiTrigger.Conditions>
+          <Setter Property="Opacity" Value="0.6"/>
+        </MultiTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
       <WrapPanel>
@@ -480,7 +534,12 @@ $next = @{
         <Button Name="btnFolder" Content="Open scripts folder" Width="175" Margin="0,0,8,0"/>
         <Button Name="btnTroubleshooter" Content="Deployment troubleshooter" Width="215" Margin="0,0,8,0" Visibility="Collapsed"
                 ToolTip="Open the read-only Azure Local deployment troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) in its own window. It only runs checks on this node."/>
-        <Button Name="btnDisplay" Content="1600 x 900 display" Width="165" ToolTip="Set this desktop to 1600 x 900 when supported."/>
+        <Button Name="btnDisplay" Content="1600 x 900 display" Width="165" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set this desktop to 1600 x 900 when supported. The button turns blue while the desktop is 1600 x 900."/>
+        <Button Name="btnDisplay1080" Content="1920 x 1080 display" Width="175" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set this desktop to 1920 x 1080 when supported. The button turns blue while the desktop is 1920 x 1080."/>
+        <Button Name="btnDisplayTimeout" Content="Turn off display: 2 hours" Width="205" Style="{StaticResource DisplayChoice}"
+                ToolTip="Set 'Turn off the display' in the active power plan to 2 hours (powercfg /change monitor-timeout-ac 120 and monitor-timeout-dc 120), so the screen does not go dark after a few minutes. The button turns blue while it is 2 hours."/>
       </WrapPanel>
       <TextBox Name="txtLog" Grid.Row="2" IsReadOnly="True" FontFamily="Consolas" FontSize="13"
                TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#FFFFFF"/>
@@ -600,7 +659,7 @@ $ui.txtTitle.Text = $window.Title
 $ui.txtVersion.Text = "v$ALFVersion"
 $ui.txtMachine.Text = "$env:COMPUTERNAME | $roleTitle | Scripts: $Here"
 $ui.txtNext.Text = $next
-if ($Role -eq 'Node') { $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnTroubleshooter.Visibility = 'Visible' }
+if ($Role -eq 'Node') { $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnDisplay1080.Visibility = 'Collapsed'; $ui.btnDisplayTimeout.Visibility = 'Collapsed'; $ui.btnTroubleshooter.Visibility = 'Visible' }
 $count = 0
 foreach ($task in $Tasks) {
     $count++
@@ -644,7 +703,9 @@ if ($Role -eq 'Admin') {
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
-$ui.btnDisplay.Add_Click({ Set-GuestConsoleDisplay $true })
+$ui.btnDisplay.Add_Click({ Set-GuestConsoleDisplay 1600 900 $true })
+$ui.btnDisplay1080.Add_Click({ Set-GuestConsoleDisplay 1920 1080 $true })
+$ui.btnDisplayTimeout.Add_Click({ Set-GuestDisplayTimeout $true })
 $ui.btnTroubleshooter.Add_Click({ Start-GuestTroubleshooter })
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(10)

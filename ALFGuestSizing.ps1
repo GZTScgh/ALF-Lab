@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.0
+﻿# Version: ALF Lab Builder 2.1.11
 # Shared planning and creation checks for the four nested guests.
 function Get-ALFGuestSizingFields {
     @(
@@ -16,7 +16,7 @@ function Get-ALFGuestSizingFields {
 function Get-ALFNodeCountRow([string]$Group) {
     [pscustomobject]@{
         Key='NodeCount'; Group=$Group; Label='Number of Azure Local nodes (2-16)'; Value='2'
-        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2200Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
+        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2111Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
         Example='2'; Pattern='^([2-9]|1[0-6])$'
         Hint='2 to 16. Budgets node RAM/vCPU on the SuperHost; Host Console step 9 can still change it.'
         UsedIn='ALFGuestSizing.ps1, 00, 04dc, 04adm, 10, 11, ALFHostConsole.ps1'

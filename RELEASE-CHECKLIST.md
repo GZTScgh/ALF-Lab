@@ -60,7 +60,9 @@
 - [ ] Four prepared RAW disks and no non-primordial storage pool report ready for cluster pooling. A primordial pool alone is normal; actual pools, wrong/non-RAW/offline/read-only disks and genuine provider failures remain visible.
 - [ ] All five source and four rollout CMD launchers start with byte 0x40 (`@echo off`), contain no BOM, and stay ASCII after fresh rollout. PowerShell/text Unicode is preserved; a non-ASCII CMD template fails visibly without a lossy write.
 - [ ] Run tests\LauncherEncoding.Tests.ps1 and tests\GuestStatus.Tests.ps1 normally in an approved PowerShell session. Preserve v2.0.16 process/receipt state; do not run actual guest disk cleanup during validation.
-- [ ] **[untested on guests]** Opening DC/Admin consoles leaves the current local/domain user's resolution unchanged. Only clicking 1600 x 900 display requests a change. Already-correct modes are unchanged; unsupported/client-controlled sessions log/show a warning only after a manual request. Nodes remain unchanged; no logon tasks or validation-workstation display changes.
+- [ ] **[untested on guests]** Opening DC/Admin consoles leaves the current local/domain user's resolution unchanged. Only clicking 1600 x 900 display or 1920 x 1080 display requests a change. Already-correct modes are unchanged; unsupported/client-controlled sessions log/show a warning only after a manual request. Nodes remain unchanged and hide all three display buttons; no logon tasks or validation-workstation display changes.
+- [ ] **[untested on guests]** The resolution button matching the desktop size is blue with white text and the other is normal; clicking the other size swaps them. Changing the size in Windows Settings updates the buttons within 10 seconds (neither is blue at other sizes). Buttons are greyed while a step runs.
+- [ ] **[untested on guests]** **Turn off display: 2 hours** logs *set to 2 hours (was ...)*, `powercfg /q SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` shows 0x1c20 (7200 seconds) for AC and DC, and the button turns blue. Clicking again logs *already 2 hours* without running powercfg.
 - [ ] Host step 05 creates ALF DC Console.lnk and ALF Admin Console.lnk on each intended VM's C:\Users\Public\Desktop, targeting matching C:\ISO launchers. Sign in with local and domain accounts to verify availability and existing elevation prompts. Retry updates public links without reconfiguring guests or deleting personal shortcuts; failures warn and temporary host shortcuts are removed.
 - [ ] Run tests\GuestConsole.Tests.ps1, tests\GuestStatus.Tests.ps1 and tests\GuestDisplay.Tests.ps1 normally in an approved STA PowerShell session; all guest queries/display changes are mocked.
 
@@ -141,6 +143,7 @@ and haven't been run end to end yet.
 - [ ] **[pending]** Update the source guide `ALF-Lab-Build-Guide-v1.0.24.docx` with the new identifier workflow, then publish `ALF-Lab-Build-Guide-v2.1.4.docx` with matching title page, page header and Appendix D. Saved plans retain their chosen four-digit identifier; missing identifiers default to 2104.
 
 ## Version
+- [ ] Every change gets a new version with a two-digit last part: 2.1.10 to 2.1.99, then 2.2.00. The bundled cluster identifier is the four digits (2.1.11 = 2111).
 - [ ] Version is the same everywhere: Lab Builder (`$ALFVersion`), `LabValues.json`, `VERSION.txt`, README, CHANGELOG, zip and folder name
 - [ ] Every script header has the same version stamp: `Select-String -Path .\*.ps1,.\*.cmd,.\*.txt -Pattern 'Version: ALF Lab Builder' | Where-Object Line -notmatch '2\.1\.0'` returns nothing
 - [ ] **[untested]** Roll out scripts with one script from an older release: the log shows a version WARNING for it
