@@ -3,6 +3,13 @@
 The version goes up with every change. It's shown at the top of the Lab Builder window,
 in `VERSION.txt` and in the zip file name (`ALF-LabBuilder-v<version>.zip`).
 
+## 2.2.0
+- ADM1 deployment troubleshooter: the **Node** box is about 10 characters wider (290 instead of 210), so a planned name and IP address such as `AzL2200Node1 - 192.168.44.51` is no longer cut off. The window now opens 1080 wide (still shrunk to fit the screen) so the connection bar stays on one row.
+- **Connect by** now defaults to **Name** instead of IP address. Before the nodes join the domain, click **Trust nodes...** once (it already adds both names and IPs) and sign in as the node's local administrator; if this admin station cannot find a node by name, pick **IP address**. The tooltips, remoting hints and **Where are the logs?** say the same.
+- **Check every 60 seconds** is now on by default. Automatic checks wait for the first **Connect and check** and pause if the sign-in is missing, so the window never asks for a password on its own; the box stays ticked.
+- Version 2.2.0 instead of 2.1.10 so the bundled cluster identifier stays four digits.
+- Bundled cluster identifier 2200; retain same-role v2.1.9 progress and node overrides.
+
 ## 2.1.9
 - Planning Console: **Each Azure Local node RAM** is now *recommended* 36 GB instead of a hard minimum. A lower value is allowed for testing: the row shows **Below recommended**, the live sizing summary turns amber with a *below the recommended 36 GB* warning, and **Check values**, saving, host-command copying and rollout are no longer blocked. Below 32 GB the warning also says this is under Microsoft's documented Azure Local minimum of 32 GB per machine. Script 10 shows the same warning when it creates the node VMs. RAM must still be a positive whole number and fit the SuperHost budget.
 - The row label is now *Each Azure Local node RAM (GB, recommended 36)*. Plans saved by older versions get the new label and help text when loaded and keep their RAM value.

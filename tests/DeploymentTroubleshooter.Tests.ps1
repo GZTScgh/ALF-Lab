@@ -52,9 +52,9 @@ Assert ($badStart.Count -eq 2 -and -not ($badStart | Where-Object { $_.IP })) 'A
 Assert (@(Get-ALFTroubleshooterNodes @('{{NodeName1}}', '{{NodeName2}}') '{{NodeCount}}' '{{NodeIPStart}}' '{{NodeIPEnd}}').Count -eq 0) 'A file that was not rolled out offers no made-up nodes.'
 
 # Target, user name and TrustedHosts
-Assert ((Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes) -eq '192.168.44.51' -and (Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes 'Name') -eq 'AzL2103Node1') 'A picked node connects by IP address by default, or by name.'
-Assert ((Get-ALFTroubleshooterTarget 'azl2103node2' $nodes) -eq '192.168.44.52' -and (Get-ALFTroubleshooterTarget '192.168.44.52' $nodes 'Name') -eq 'AzL2103Node2') 'A typed planned name or IP is matched without regard to case.'
-Assert ((Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes) -eq '10.0.0.5' -and (Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes 'Name') -eq 'Other' -and (Get-ALFTroubleshooterTarget ' server9 ' $nodes) -eq 'server9' -and (Get-ALFTroubleshooterTarget '  ' $nodes) -eq '') 'Unplanned and empty node text is used as typed.'
+Assert ((Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes) -eq 'AzL2103Node1' -and (Get-ALFTroubleshooterTarget 'AzL2103Node1 - 192.168.44.51' $nodes 'IP') -eq '192.168.44.51') 'A picked node connects by name by default, or by IP address.'
+Assert ((Get-ALFTroubleshooterTarget 'azl2103node2' $nodes 'IP') -eq '192.168.44.52' -and (Get-ALFTroubleshooterTarget '192.168.44.52' $nodes 'Name') -eq 'AzL2103Node2') 'A typed planned name or IP is matched without regard to case.'
+Assert ((Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes 'IP') -eq '10.0.0.5' -and (Get-ALFTroubleshooterTarget 'Other - 10.0.0.5' $nodes) -eq 'Other' -and (Get-ALFTroubleshooterTarget ' server9 ' $nodes 'IP') -eq 'server9' -and (Get-ALFTroubleshooterTarget '  ' $nodes) -eq '') 'Unplanned and empty node text is used as typed.'
 Assert ((Get-ALFRemoteUserName 'Loc2admin' 'AzL2103Node1') -eq 'AzL2103Node1\Loc2admin' -and (Get-ALFRemoteUserName '.\Loc2admin' 'AzL2103Node1') -eq 'AzL2103Node1\Loc2admin') 'A local admin name is sent as NODE\user, which remoting accepts.'
 Assert ((Get-ALFRemoteUserName 'CONTOSOLAB\Loc2admin' 'AzL2103Node1') -eq 'CONTOSOLAB\Loc2admin' -and (Get-ALFRemoteUserName 'admin@contoso.com' 'AzL2103Node1') -eq 'admin@contoso.com' -and (Get-ALFRemoteUserName 'Loc2admin' '') -eq 'Loc2admin' -and (Get-ALFRemoteUserName '' 'AzL2103Node1') -eq '') 'Domain and UPN names are kept as typed.'
 Assert ((Get-ALFTrustedHostsValue '' @('AzL2103Node1', '192.168.44.51')) -eq 'AzL2103Node1,192.168.44.51') 'An empty TrustedHosts list gets the nodes.'
@@ -197,18 +197,24 @@ $named = @($xaml.SelectNodes('//*[@Name]') | ForEach-Object { $_.Name })
 $used = @([regex]::Matches($source, '\$ui\.([A-Za-z0-9]+)') | ForEach-Object { $_.Groups[1].Value }) + @('btnConnect', 'btnRefresh', 'btnShowFile', 'btnRunCheck', 'btnTrust') | Sort-Object -Unique
 $missing = @($used | Where-Object { $named -notcontains $_ -or -not $window.FindName($_) })
 Assert ($missing.Count -eq 0) "Every control the code uses is in the window. Missing: $($missing -join ', ')"
+Assert ($window.FindName('cmbNode').Width -ge 280 -and $window.Width -ge 1080) 'The node box is wide enough for a planned name and IP address.'
+Assert ($window.FindName('cmbConnectBy').SelectedItem.Content -eq 'Name' -and $window.FindName('chkAuto').IsChecked -eq $true) 'The window connects by name and checks every 60 seconds by default.'
+Assert ($source.Contains('$AutoTimer.Add_Tick({ if (-not $script:Job -and $script:AutoReady) { Start-TsSnapshot } })') -and $source.Contains('if ($ui.chkAuto.IsChecked) { $AutoTimer.Start() }')) 'Automatic checks start with the window but wait for a first Connect and check, so they never ask for a password on their own.'
 $window.Left = -3000; $window.Top = 0; $window.ShowActivated = $false; $window.ShowInTaskbar = $false
 $window.Show()
 try {
-    foreach ($width in 1000, 700) {
+    foreach ($width in 1080, 1000, 700) {
         $window.Width = $width
         $window.UpdateLayout()
         $panel = $window.FindName('panelConnection')
         Assert ($panel.ActualWidth -gt 0 -and $panel.ActualWidth -le $width - 40) "The connection bar fits the window at width $width."
+        $rowTops = @()
         foreach ($child in $panel.Children) {
             $bounds = $child.TransformToAncestor($panel).TransformBounds([Windows.Rect]::new($child.RenderSize))
+            $rowTops += [Math]::Round($bounds.Bottom)
             Assert ($bounds.Left -ge 0 -and $bounds.Right -le $panel.ActualWidth + 0.5) "Connection bar controls wrap inside the window at width $width."
         }
+        if ($width -eq 1080) { Assert (@($rowTops | Sort-Object -Unique).Count -eq 1) 'At the default width the whole connection bar is one row.' }
     }
 }
 finally { $window.Close() }
