@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.12
+# Version: ALF Lab Builder 2.1.13
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.12'
+$ALFVersion = '2.1.13'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2112Node2 -> AzL2112Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2113Node2 -> AzL2113Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }

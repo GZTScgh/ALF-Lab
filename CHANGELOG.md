@@ -7,6 +7,12 @@ Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 bef
 then 2.1.10 to 2.1.99, and only after 2.1.99 comes 2.2.00. The bundled cluster identifier is
 always the four digits (2.1.11 is 2111, 2.2.00 will be 2200).
 
+## 2.1.13
+- `12.Node-Configure.ps1` is now safe to run by hand (without the Node Console). Before it changes anything, it lists the data disks and old storage pools and marks each disk *already empty* or *HAS DATA - will be erased*. If anything would be erased, it plays a warning sound, shows a red **STOP** banner naming this computer and the node, and asks you to type `ERASE`. Anything else cancels with nothing changed. A fresh node whose data disks are all empty continues without asking.
+- Script 12 always refuses to run on a node that already belongs to a cluster (or when cluster membership can't be checked), even from the console, so a deployed cluster's storage can't be erased by a rerun.
+- The Node Console passes its red STOP-window confirmation to script 12 (`-DiskEraseConfirmed`, accepted only for script 12), so you are not asked twice. Disks or pools that appear after the safety check are left alone.
+- Bundled cluster identifier 2113; retain same-role v2.1.12 progress and node overrides.
+
 ## 2.1.12
 - ADM1 deployment troubleshooter: the **Monitor progress** status box is taller (190 instead of 150), and so is the summary next to it. The heading, reason and advice of **Deployment completed**, **Possibly stalled**, **Quiet - keep watching** and **Not started on this node** now fit without a scrollbar. Each new check also scrolls the box back to its heading, so a longer message (for example a stall right after a node restart) never hides the heading. The file list and log tail below give up the 40 pixels.
 - Bundled cluster identifier 2112; retain same-role v2.1.11 progress and node overrides.

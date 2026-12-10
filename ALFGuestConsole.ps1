@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.1.12
+# Version: ALF Lab Builder 2.1.13
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.1.12'
+$ALFVersion = '2.1.13'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -421,6 +421,7 @@ function Start-GuestStep([string]$Id) {
         if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw 'ALFGuestStepRunner.ps1 is missing.' }
         Save-GuestState
         $argList = "-NoProfile -STA -File `"$runner`" -ScriptPath `"$(Join-Path $Here $task.Script)`" -ResultPath `"$resultPath`""
+        if ($task.Destructive) { $argList += ' -DiskEraseConfirmed' }
         if ($Role -eq 'Node' -and $Id -eq 'Arc' -and $script:NodeTargetVersionRemoved) { $argList += ' -NoTargetSolutionVersion' }
         elseif ($Role -eq 'Node' -and $Id -eq 'Arc' -and $script:NodeTargetVersion) {
             $target = ConvertTo-ALFGuestTargetVersion $script:NodeTargetVersion

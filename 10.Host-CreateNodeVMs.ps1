@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.12   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 10.Host-CreateNodeVMs.ps1
 # Creates the Azure Local node VMs and boots them from the Azure Local ISO
 #
@@ -16,7 +16,7 @@
 ##############################################################
 
 #List of nodes to create - names and the Number of Azure Local nodes (2-16) are set in the Lab Builder.
-#Nodes after the second get suggested names (AzL2112Node3, ...).
+#Nodes after the second get suggested names (AzL2113Node3, ...).
 #Host Console step 9 can replace these names and choose 2-16 nodes (saved in ALFHostConsole-Nodes.json).
 . (Join-Path $PSScriptRoot 'ALFNodeSettings.ps1')
 $NodeNameList = @(Get-ALFPlannedNodeNames @("{{NodeName1}}", "{{NodeName2}}") "{{NodeCount}}")

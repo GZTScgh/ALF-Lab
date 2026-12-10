@@ -1,5 +1,5 @@
 ﻿######################  12.Node-Configure.ps1  ######################
-# Version: ALF Lab Builder 2.1.12   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # CUSTOMISE EACH NODE - name, IP, DNS, time, Remote Desktop
 #
 # THIS FILE IS A TEMPLATE. Don't edit or run it on the host.
@@ -14,7 +14,15 @@
 #        Arc registration. Windows Time retains its configured source until domain join;
 #        domain members normally follow the domain hierarchy. Hyper-V time sync is disabled.
 #        Joining the domain is optional - the script asks at the end.
+#
+# SAFETY: This script ERASES the data disks. Run by hand, it first lists the disks, shows a red
+#         STOP warning and only continues if you type ERASE - anything else changes nothing.
+#         It always refuses to run on a node that already belongs to a cluster.
 ##################################################################
+param(
+    #Passed by the node console after you confirmed its red STOP window - leave it off when running by hand
+    [switch]$DiskEraseConfirmed
+)
 
 #variables here - filled in per node by 11.Host-PrepareNodes.ps1
 $AZLnodename    = "__NODENAME__"
@@ -75,6 +83,76 @@ function Set-ALFOptionalGuestTimeZone([string]$RequestedId) {
     }
 }
 
+#The only disks this script ever cleans: not boot, not system, not USB
+function Get-ALFDataDisks {
+    @(Get-Disk -ErrorAction Stop | Where-Object {
+        $_.BusType -ne 'USB' -and
+        $_.IsBoot -eq $false -and
+        $_.IsSystem -eq $false
+    })
+}
+
+function Get-ALFOldStoragePools {
+    @(Get-StoragePool -ErrorAction Stop | Where-Object { -not $_.IsPrimordial })
+}
+
+function Invoke-ALFWarningSound {
+    try { [System.Media.SystemSounds]::Hand.Play() } catch { }
+}
+
+#Returns Confirmed, NothingToErase or Cancelled. Throws (nothing changed) on a clustered node.
+function Confirm-ALFDiskErase([bool]$AlreadyConfirmed, [string]$NodeName) {
+    try { $clustered = Test-Path -LiteralPath 'HKLM:\Cluster' -ErrorAction Stop }
+    catch { throw "Cannot confirm that this computer is outside a cluster ($($_.Exception.Message)). Nothing was changed." }
+    if ($clustered) {
+        throw 'STOP: this node already belongs to a cluster. Never rerun 12.Node-Configure.ps1 on a deployed node - it would erase cluster storage. Nothing was changed.'
+    }
+    try {
+        $disks = @(Get-ALFDataDisks)
+        $pools = @(Get-ALFOldStoragePools)
+    }
+    catch { throw "Cannot list the data disks or storage pools ($($_.Exception.Message)). Nothing was changed." }
+
+    Write-Host '  Data disks this script cleans (not boot, not system, not USB):' -ForegroundColor Cyan
+    if (-not $disks.Count) { Write-Host '    (none found)' -ForegroundColor Yellow }
+    foreach ($disk in $disks) {
+        $state = if ("$($disk.PartitionStyle)" -eq 'RAW') { 'already empty' } else { 'HAS DATA - will be erased' }
+        Write-Host ('    Disk {0}  {1} GB  {2}  - {3}' -f $disk.Number, [math]::Round($disk.Size / 1GB), $disk.PartitionStyle, $state)
+    }
+    foreach ($pool in $pools) { Write-Host "    Storage pool '$($pool.FriendlyName)' - will be removed with its virtual disks" }
+
+    $atRisk = @($disks | Where-Object { "$($_.PartitionStyle)" -ne 'RAW' }).Count + $pools.Count
+    if (-not $atRisk) {
+        Write-Host '  Nothing to erase - every data disk is already empty.' -ForegroundColor Green
+        return 'NothingToErase'
+    }
+    if ($AlreadyConfirmed) {
+        Write-Host '  Disk cleanup was confirmed in the node console STOP window.' -ForegroundColor Yellow
+        return 'Confirmed'
+    }
+
+    Invoke-ALFWarningSound
+    $banner = @(
+        '',
+        'STOP - DESTRUCTIVE DISK CLEANUP',
+        '',
+        "This ERASES the disks marked HAS DATA and removes the pools listed above",
+        "on THIS computer ($env:COMPUTERNAME), which becomes node $NodeName.",
+        'NEVER run this on a node that is part of a deployed cluster.',
+        'Erased data cannot be recovered.',
+        ''
+    )
+    Write-Host ''
+    foreach ($line in $banner) {
+        $text = ('  ' + $line).PadRight(78)
+        Write-Host $text -ForegroundColor White -BackgroundColor DarkRed
+    }
+    Write-Host ''
+    $answer = Read-Host '  Type ERASE to erase these disks and configure this node (anything else cancels)'
+    if ("$answer".Trim() -ieq 'ERASE') { return 'Confirmed' }
+    return 'Cancelled'
+}
+
 #Stop if this is the template (values not filled in by the Lab Builder yet)
 if ("$LocalAdminName$Gateway$DNSServer1$DomainName" -match '\{\{') {
     throw "This script still has placeholders ({{...}}). Open the Planning Console (Launch-ALFLabBuilder.cmd), fill in the values, and use 'Roll out scripts'."
@@ -91,6 +169,17 @@ Write-Host "Configuring node: $AZLnodename ($IPAddress)" -ForegroundColor Cyan
 if (-not (Get-NetAdapter -Name $InterfaceAlias -ErrorAction SilentlyContinue)) {
     throw "Adapter '$InterfaceAlias' not found - run 11.Host-PrepareNodes.ps1 on the host first"
 }
+
+#========== SAFETY CHECK - BEFORE ANYTHING IS CHANGED ==========
+#LEARN: Further down, this script ERASES the data disks. From the node console you already
+#       confirmed in its red STOP window. Run by hand, you must type ERASE here first.
+#       Cancelling changes nothing. A node that already belongs to a cluster is always refused.
+$DiskDecision = Confirm-ALFDiskErase $DiskEraseConfirmed.IsPresent $AZLnodename
+if ($DiskDecision -eq 'Cancelled') {
+    Write-Host 'Cancelled - nothing was changed on this node. Run the script again and type ERASE when you are ready.' -ForegroundColor Yellow
+    return
+}
+$EraseAllowed = $DiskDecision -eq 'Confirmed'
 
 #set Management VLAN - if necessary
 #Write-Host "  Set management VLAN" -ForegroundColor Cyan
@@ -185,24 +274,23 @@ Write-Host "    $LocalAdminName is a member of Administrators" -ForegroundColor 
 #LEARN: Storage Spaces Direct needs EMPTY data disks - no partitions, no old storage pools.
 #       The Azure Local hardware check fails if a disk still has data on it (common on
 #       rebuilds). Brand-new disks are RAW and are left alone.
-#       Only disks that are NOT boot, NOT system and NOT USB are touched.
+#       Only disks that are NOT boot, NOT system and NOT USB are touched, and only after the
+#       safety check at the top was confirmed (red STOP window or typed ERASE).
 Write-Host "  Clean the data disks" -ForegroundColor Cyan
 
 #Remove any old storage pools first (a disk in a pool can't be cleared)
-$OldPools = Get-StoragePool -IsPrimordial $false -ErrorAction SilentlyContinue
-foreach ($pool in $OldPools) {
+foreach ($pool in @(Get-ALFOldStoragePools)) {
+    if (-not $EraseAllowed) {
+        Write-Warning "Storage pool $($pool.FriendlyName) appeared after the safety check - left alone. Run the script again to review it."
+        continue
+    }
     Write-Host "    Removing old storage pool $($pool.FriendlyName)" -ForegroundColor Yellow
     $pool | Set-StoragePool -IsReadOnly $false -ErrorAction SilentlyContinue
     $pool | Get-VirtualDisk -ErrorAction SilentlyContinue | Remove-VirtualDisk -Confirm:$false
     $pool | Remove-StoragePool -Confirm:$false
 }
 
-#Get disks that are: not boot, not system, not USB
-$disks = Get-Disk | Where-Object {
-    $_.BusType -ne 'USB' -and
-    $_.IsBoot -eq $false -and
-    $_.IsSystem -eq $false
-}
+$disks = @(Get-ALFDataDisks)
 if (@($disks).Count -ne $ExpectedDataDisks) {
     Write-Warning "Found $(@($disks).Count) data disks, expected $ExpectedDataDisks - check the VM's disks on the host"
 }
@@ -217,6 +305,8 @@ foreach ($disk in $disks) {
     #Clear anything on it. RAW = already empty, nothing to do.
     if ($disk.PartitionStyle -eq 'RAW') {
         Write-Host " - already empty" -ForegroundColor Green
+    } elseif (-not $EraseAllowed) {
+        Write-Host " - has data, left alone (it appeared after the safety check - run the script again)" -ForegroundColor Yellow
     } else {
         Clear-Disk -Number $disk.Number -RemoveData -RemoveOEM -Confirm:$false
         Write-Host " - cleared" -ForegroundColor Yellow

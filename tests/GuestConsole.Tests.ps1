@@ -102,6 +102,46 @@ $startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.Fun
 $confirmStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Confirm-GuestDestructiveStep' }, $true)[0].Extent.Text
 Assert ($startStep.Contains('-not (Confirm-GuestDestructiveStep)') -and -not $startStep.Contains("'Destructive disk cleanup', 'YesNo', 'Warning'")) 'Configure this node asks with the red STOP window instead of the yellow warning.'
 Assert ($confirmStep.Contains('$dialog.Owner = $window') -and $confirmStep.Contains("'YesNo', 'Stop', 'No')")) 'If the red window cannot open, the fallback warning uses the Stop icon with No as the default.'
+Assert ($startStep.Contains("if (`$task.Destructive) { `$argList += ' -DiskEraseConfirmed' }") -and $startStep.IndexOf('-not (Confirm-GuestDestructiveStep)') -lt $startStep.IndexOf('-DiskEraseConfirmed')) 'Only after the red STOP window does the console tell script 12 the disk erase was confirmed, so it does not ask twice.'
+
+$configureTokens = $null
+$configureAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '12.Node-Configure.ps1'), [ref]$configureTokens, [ref]$errors)
+if ($errors.Count) { throw ($errors.Message -join '; ') }
+Assert (@($configureAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'DiskEraseConfirmed' }).Count -eq 1) 'Script 12 accepts -DiskEraseConfirmed from the console.'
+$configureText = $configureAst.EndBlock.Extent.Text
+$firstChange = $configureText.IndexOf('Set-NetIPInterface')
+Assert ($configureText.IndexOf('$DiskDecision = Confirm-ALFDiskErase') -gt 0 -and $configureText.IndexOf('$DiskDecision = Confirm-ALFDiskErase') -lt $firstChange -and $configureText.IndexOf("if (`$DiskDecision -eq 'Cancelled')") -lt $firstChange) 'Script 12 asks for disk-erase confirmation before it changes anything.'
+Assert ($configureText.IndexOf('Remove-StoragePool') -gt $configureText.IndexOf('if (-not $EraseAllowed)') -and $configureText.IndexOf('Clear-Disk') -gt $configureText.LastIndexOf('elseif (-not $EraseAllowed)')) 'Script 12 removes pools and clears disks only when the erase was confirmed.'
+& {
+    foreach ($name in 'Get-ALFDataDisks','Get-ALFOldStoragePools','Confirm-ALFDiskErase') {
+        . ([scriptblock]::Create($configureAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text))
+    }
+    $mock = @{ Cluster=$false; Disks=@(); Pools=@(); Answer=''; Reads=0; Sounds=0 }
+    function Test-Path { $mock.Cluster }
+    function Get-Disk { $mock.Disks }
+    function Get-StoragePool { $mock.Pools }
+    function Read-Host { $mock.Reads++; $mock.Answer }
+    function Invoke-ALFWarningSound { $mock.Sounds++ }
+    function Write-Host { }
+    function New-MockDisk($Number, $Style, [bool]$Boot=$false) { [pscustomobject]@{ Number=$Number; Size=40GB; PartitionStyle=$Style; BusType='SCSI'; IsBoot=$Boot; IsSystem=$Boot } }
+    $mock.Disks = @((New-MockDisk 0 'GPT' $true), (New-MockDisk 1 'RAW'), (New-MockDisk 2 'RAW'))
+    $mock.Pools = @([pscustomobject]@{ FriendlyName='Primordial'; IsPrimordial=$true })
+    Assert ((Confirm-ALFDiskErase $false 'AzLNode1') -eq 'NothingToErase' -and $mock.Reads -eq 0) 'A fresh node with only RAW data disks continues without asking; nothing can be erased.'
+    $mock.Disks += New-MockDisk 3 'GPT'
+    $mock.Answer = 'yes'
+    Assert ((Confirm-ALFDiskErase $false 'AzLNode1') -eq 'Cancelled' -and $mock.Reads -eq 1 -and $mock.Sounds -eq 1) 'Run by hand on a disk with data, anything other than ERASE cancels after the STOP warning.'
+    $mock.Answer = ' erase '
+    Assert ((Confirm-ALFDiskErase $false 'AzLNode1') -eq 'Confirmed') 'Typing ERASE (any case) confirms the disk cleanup.'
+    $mock.Disks = @((New-MockDisk 1 'RAW')); $mock.Pools += [pscustomobject]@{ FriendlyName='OldPool'; IsPrimordial=$false }; $mock.Answer = ''
+    Assert ((Confirm-ALFDiskErase $false 'AzLNode1') -eq 'Cancelled') 'An old storage pool alone also requires typing ERASE.'
+    $mock.Reads = 0
+    Assert ((Confirm-ALFDiskErase $true 'AzLNode1') -eq 'Confirmed' -and $mock.Reads -eq 0) 'The console STOP-window confirmation is not asked twice.'
+    $mock.Cluster = $true
+    Assert-Throws { Confirm-ALFDiskErase $true 'AzLNode1' } 'A node that already belongs to a cluster is refused, even with the console confirmation.'
+    $mock.Cluster = $false
+    function Get-Disk { throw 'Storage service unavailable' }
+    Assert-Throws { Confirm-ALFDiskErase $true 'AzLNode1' } 'If the disks cannot be listed, script 12 stops before changing anything.'
+}
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
@@ -175,7 +215,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.1.12'
+$Role = 'Node'; $ALFVersion = '2.1.13'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -244,9 +284,9 @@ $runner = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'A
 $runBlock = $runner.FindAll({ param($n) $n -is [Management.Automation.Language.TryStatementAst] }, $true)[0]
 $ResultPath = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetReceipt-' + [guid]::NewGuid().ToString('N') + '.json')
 function 14.Node-ArcRegister.ps1 { param($TargetSolutionVersionOverride='ScriptDefault',[switch]$NoTargetSolutionVersion) $script:ReceivedTarget=$TargetSolutionVersionOverride; $script:ReceivedNoTarget=[bool]$NoTargetSolutionVersion }
-function 12.Node-Configure.ps1 { $script:ConfigureCalls++ }
+function 12.Node-Configure.ps1 { param([switch]$DiskEraseConfirmed) $script:ConfigureCalls++; $script:ReceivedErase=[bool]$DiskEraseConfirmed }
 try {
-    $NoTargetSolutionVersion = $false
+    $NoTargetSolutionVersion = $false; $DiskEraseConfirmed = $false
     $ScriptPath = '14.Node-ArcRegister.ps1'; $TargetSolutionVersionOverride = '12.2602.1002.10'; $exitCode=0
     . ([scriptblock]::Create($runBlock.Extent.Text))
     Assert ($script:ReceivedTarget -eq $TargetSolutionVersionOverride -and -not $script:ReceivedNoTarget -and $exitCode -eq 0) 'Runner forwards exactly the applied target to Arc, not a rewritten delivered file.'
@@ -266,6 +306,15 @@ try {
     $ScriptPath = '12.Node-Configure.ps1'; $TargetSolutionVersionOverride = '12.2602.1002.10'; $script:ConfigureCalls=0
     . ([scriptblock]::Create($runBlock.Extent.Text))
     Assert ($script:ConfigureCalls -eq 0 -and $exitCode -eq 1) 'Override arguments cannot reach destructive node configuration or another guest step.'
+    $TargetSolutionVersionOverride = ''; $DiskEraseConfirmed = $true; $script:ConfigureCalls=0; $script:ReceivedErase=$false; $exitCode = 0
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ConfigureCalls -eq 1 -and $script:ReceivedErase -and $exitCode -eq 0) 'The console STOP-window confirmation reaches node configuration as -DiskEraseConfirmed.'
+    $DiskEraseConfirmed = $false; $script:ConfigureCalls=0; $script:ReceivedErase=$true
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ConfigureCalls -eq 1 -and -not $script:ReceivedErase) 'Without the console confirmation, node configuration does not receive -DiskEraseConfirmed.'
+    $ScriptPath = '14.Node-ArcRegister.ps1'; $DiskEraseConfirmed = $true; $script:ReceivedTarget=$null; $exitCode = 0
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($exitCode -eq 1 -and $null -eq $script:ReceivedTarget) 'Disk-erase confirmation cannot reach any other guest step.'
 }
 finally {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath $ResultPath -Force
