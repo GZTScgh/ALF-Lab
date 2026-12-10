@@ -7,6 +7,10 @@ Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 bef
 then 2.1.10 to 2.1.99, and only after 2.1.99 comes 2.2.00. The bundled cluster identifier is
 always the four digits (2.1.11 is 2111, 2.2.00 will be 2200).
 
+## 2.1.12
+- ADM1 deployment troubleshooter: the **Monitor progress** status box is taller (190 instead of 150), and so is the summary next to it. The heading, reason and advice of **Deployment completed**, **Possibly stalled**, **Quiet - keep watching** and **Not started on this node** now fit without a scrollbar. Each new check also scrolls the box back to its heading, so a longer message (for example a stall right after a node restart) never hides the heading. The file list and log tail below give up the 40 pixels.
+- Bundled cluster identifier 2112; retain same-role v2.1.11 progress and node overrides.
+
 ## 2.1.11
 - ALF Admin Console (adm1) and DC console: new **1920 x 1080 display** button next to **1600 x 900 display**. Both test the mode with Windows before applying it and only change the current desktop session; RDP/VMConnect enhanced sessions still show the *choose it in the connection client* warning.
 - The display button that matches the current desktop size turns **blue** (white text); the other one goes back to normal. The highlight follows the real desktop size, so it also updates when the size is changed some other way and is not blue when neither size is in use.

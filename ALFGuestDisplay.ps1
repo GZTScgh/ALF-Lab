@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.1.11
+# Version: ALF Lab Builder 2.1.12
 # Display changes are optional. Resolution applies only to the current desktop session;
 # the display timeout is saved in the active power plan (powercfg /change monitor-timeout-ac|dc).
 
