@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.00   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,17 +23,22 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.1.13"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.2.00"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
 $script:HostSkus = @()
 $script:HostSkuContext = ''
+$script:SizingMode = 'Starter'   #chosen with the three sizing option buttons; saved in LabValues.json
+#Values the fasttrack and starter template buttons apply. Read from SizingPresets.json when a plan loads;
+#right-click either button to record the current sizing there.
+$SizingPresetsFile = Join-Path $PSScriptRoot 'SizingPresets.json'
+$script:SizingPresets = @{ Fasttrack = (Get-ALFFasttrackSizing); Starter = (Get-ALFFasttrackSizing) }
 
 #Section colours: each numbered section belongs to a phase, which sets its header colour
-#   Lab     (blue)   - building the lab platform: Azure, the host VM, the lab network, the admin station
+#   Lab     (blue)   - building the lab platform: Azure, the Super Host, the lab network, the lab VMs, the admin station
 #   Cluster (purple) - building the Azure Local cluster: cluster, Active Directory, nodes, portal wizard
-$SectionPhase = @{ "1" = "Lab"; "2" = "Lab"; "3" = "Lab"; "4" = "Cluster"; "5" = "Cluster"; "6" = "Cluster"; "7" = "Cluster"; "8" = "Lab" }
+$SectionPhase = @{ "1" = "Lab"; "2" = "Lab"; "3" = "Lab"; "4" = "Lab"; "5" = "Cluster"; "6" = "Cluster"; "7" = "Cluster"; "8" = "Cluster"; "9" = "Lab" }
 
 #WPF needs a single-threaded (STA) PowerShell - restart in one if needed
 if ([Threading.Thread]::CurrentThread.ApartmentState -ne "STA") {
@@ -50,6 +55,7 @@ using System.ComponentModel;
 public class LabValue : INotifyPropertyChanged {
     private string _value;
     private string _status;
+    private bool _locked;
     public System.Collections.ObjectModel.ObservableCollection<string> Choices { get; set; }
     public string Key { get; set; }
     public string Group { get; set; }
@@ -68,6 +74,9 @@ public class LabValue : INotifyPropertyChanged {
     public string Token { get { return Type == "reminder" ? "(reminder - not used in scripts)" : Type == "info" ? "(built-in - not used in scripts)" : Type == "portal" ? "(Azure portal wizard)" : Type == "command" ? "(double-click to create the file)" : Type == "cli" ? "(Azure CLI - double-click to copy)" : "{{" + Key + "}}"; } }
     public string Value  { get { return _value; }  set { _value = value;  Notify("Value"); } }
     public string Status { get { return _status; } set { _status = value; Notify("Status"); } }
+    //Locked by the fasttrack sizing option; Editable is its opposite, for XAML bindings.
+    public bool Locked   { get { return _locked; } set { _locked = value; Notify("Locked"); Notify("Editable"); } }
+    public bool Editable { get { return !_locked; } }
     public event PropertyChangedEventHandler PropertyChanged;
     private void Notify(string name) {
         PropertyChangedEventHandler h = PropertyChanged;
@@ -84,6 +93,80 @@ public class LabValue : INotifyPropertyChanged {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="1. ALF Lab Builder - Planning Console" Height="1030" Width="1425"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="15">
+  <Window.Resources>
+    <!-- Sizing option buttons. Until one is chosen each shows a slight tint of its own colour (green = Fast Track,
+         yellow = starter template, red = Let's get crazy!!). Then the chosen one (Tag=Selected) is a strong shade of it with
+         white text and the other two (Tag=Muted) are plain grey.
+         The template darkens any colour slightly on hover and press. -->
+    <Style x:Key="SizingChoice" TargetType="Button">
+      <Setter Property="Width" Value="235"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Foreground" Value="#1F1F1F"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid SnapsToDevicePixels="True">
+              <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3"/>
+              <Border Name="shade" Background="Black" Opacity="0" CornerRadius="3"/>
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="shade" Property="Opacity" Value="0.07"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="shade" Property="Opacity" Value="0.15"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="SizingFastTrack" TargetType="Button" BasedOn="{StaticResource SizingChoice}">
+      <Setter Property="Background" Value="#E3F4E1"/>
+      <Setter Property="BorderBrush" Value="#8CC48A"/>
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Selected">
+          <Setter Property="Background" Value="#107C10"/>
+          <Setter Property="BorderBrush" Value="#0B5A0B"/>
+          <Setter Property="Foreground" Value="White"/>
+        </Trigger>
+        <Trigger Property="Tag" Value="Muted">
+          <Setter Property="Background" Value="#F7F7F7"/>
+          <Setter Property="BorderBrush" Value="#CCCCCC"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SizingStarter" TargetType="Button" BasedOn="{StaticResource SizingChoice}">
+      <Setter Property="Background" Value="#FFF6D5"/>
+      <Setter Property="BorderBrush" Value="#DDBE5C"/>
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Selected">
+          <Setter Property="Background" Value="#8A6100"/>
+          <Setter Property="BorderBrush" Value="#614400"/>
+          <Setter Property="Foreground" Value="White"/>
+        </Trigger>
+        <Trigger Property="Tag" Value="Muted">
+          <Setter Property="Background" Value="#F7F7F7"/>
+          <Setter Property="BorderBrush" Value="#CCCCCC"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SizingCrazy" TargetType="Button" BasedOn="{StaticResource SizingChoice}">
+      <Setter Property="Background" Value="#FDE7E9"/>
+      <Setter Property="BorderBrush" Value="#E39AA0"/>
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="Selected">
+          <Setter Property="Background" Value="#A4262C"/>
+          <Setter Property="BorderBrush" Value="#751B1F"/>
+          <Setter Property="Foreground" Value="White"/>
+        </Trigger>
+        <Trigger Property="Tag" Value="Muted">
+          <Setter Property="Background" Value="#F7F7F7"/>
+          <Setter Property="BorderBrush" Value="#CCCCCC"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
   <DockPanel Margin="12">
 
     <!-- Title -->
@@ -95,18 +178,38 @@ public class LabValue : INotifyPropertyChanged {
         </Border>
       </StackPanel>
       <TextBlock Name="txtFile" Foreground="Gray"/>
-      <WrapPanel Margin="0,10,0,0">
-        <TextBlock Text="Cluster identifier:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0"/>
-        <TextBox Name="txtIdentifier" Width="75" MaxLength="4" FontFamily="Consolas" FontSize="18"
-                 ToolTip="Choose exactly four digits. A new identifier regenerates all numbered lab names from their naming templates."/>
-        <Button Name="btnApplyIdentifier" Content="Apply identifier" Padding="12,4" Margin="8,0,0,0"
-                FontWeight="SemiBold" ToolTip="Update all eleven numbered lab names and command previews. Save values and roll out scripts afterward."/>
-        <TextBlock Name="txtIdentifierStatus" VerticalAlignment="Center" Margin="10,0,0,0"/>
-      </WrapPanel>
-      <TextBlock Text="Choose four digits, then Apply identifier. Save values and roll out scripts afterward. Existing Azure resources are not renamed."
-                 Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <Grid Margin="0,10,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0">
+          <WrapPanel>
+            <TextBlock Text="Cluster identifier:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0"/>
+            <TextBox Name="txtIdentifier" Width="75" MaxLength="4" FontFamily="Consolas" FontSize="18"
+                     ToolTip="Choose exactly four digits. A new identifier regenerates all numbered lab names from their naming templates."/>
+            <Button Name="btnApplyIdentifier" Content="Apply identifier" Padding="12,4" Margin="8,0,0,0"
+                    FontWeight="SemiBold" ToolTip="Update all eleven numbered lab names and command previews. Save values and roll out scripts afterward."/>
+            <TextBlock Name="txtIdentifierStatus" VerticalAlignment="Center" Margin="10,0,0,0"/>
+          </WrapPanel>
+          <TextBlock Text="Choose four digits, then Apply identifier. Save values and roll out scripts afterward. Existing Azure resources are not renamed."
+                     Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+        <!-- Sizing options. They set or unlock the sizing rows in sections 2 and 4. A new plan has none chosen (no Tag: all
+             three tinted, the Fast Track values filled in and locked); once one is chosen it is Tag=Selected and the others Muted.
+             The fasttrack title and both tooltips are filled in from SizingPresets.json when the plan loads. -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+          <Button Name="btnModeFasttrack" Style="{StaticResource SizingFastTrack}">
+            <StackPanel><TextBlock Name="txtFasttrackTitle" Text="2-Node Azure Local Fast Track" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="no customization" FontSize="13" HorizontalAlignment="Center"/></StackPanel>
+          </Button>
+          <Button Name="btnModeStarter" Style="{StaticResource SizingStarter}">
+            <StackPanel><TextBlock Text="Azure Local starter template" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="guided customization" FontSize="13" HorizontalAlignment="Center"/></StackPanel>
+          </Button>
+          <Button Name="btnModeCrazy" Style="{StaticResource SizingCrazy}"
+                  ToolTip="Unlocks the sizing rows with no lab minimums, recommendations or SKU RAM match - here and in scripts 00, 04dc, 04adm and 10. Guests must still fit the SuperHost RAM and vCPUs, and the real host is still checked before VMs are created.">
+            <StackPanel><TextBlock Text="Let's get crazy!!" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="no guardrails" FontSize="13" HorizontalAlignment="Center"/></StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
       <Border Background="#EAF3FB" CornerRadius="4" Padding="10,6" Margin="0,8,0,0">
-        <TextBlock Name="txtSizingSummary" TextWrapping="Wrap" Text="Plan the SuperHost and guest CPU/RAM allocations in section 2."/>
+        <TextBlock Name="txtSizingSummary" TextWrapping="Wrap" Text="Plan the Super Host in section 2 and the lab VMs' CPU/RAM in section 4."/>
       </Border>
     </StackPanel>
 
@@ -202,13 +305,14 @@ public class LabValue : INotifyPropertyChanged {
                 <Grid>
                   <TextBlock Text="{Binding Value}" VerticalAlignment="Center">
                     <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                      <DataTrigger Binding="{Binding Locked}" Value="True"><Setter Property="Foreground" Value="#707070"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="HostVMSize"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="AzureLocalImageRelease"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="NodeCount"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="TargetSolutionVersion"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                     </Style.Triggers></Style></TextBlock.Style>
                   </TextBlock>
-                  <ComboBox Name="cmbNodeCount" ItemsSource="{Binding Choices}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="True"
+                  <ComboBox Name="cmbNodeCount" ItemsSource="{Binding Choices}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="True" IsEnabled="{Binding Editable}"
                             ToolTip="Number of Azure Local nodes (2-16). Node RAM and vCPUs are budgeted once per node on the SuperHost.">
                     <ComboBox.Style><Style TargetType="ComboBox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
                       <DataTrigger Binding="{Binding Key}" Value="NodeCount"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
@@ -229,11 +333,11 @@ public class LabValue : INotifyPropertyChanged {
                       <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - pick on each node)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
                     </Style.Triggers></Style></TextBlock.Style></TextBlock></DataTemplate></ComboBox.ItemTemplate>
                   </ComboBox>
-                  <DockPanel>
+                  <DockPanel IsEnabled="{Binding Editable}">
                     <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
                       <DataTrigger Binding="{Binding Key}" Value="HostVMSize"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
                     </Style.Triggers></Style></DockPanel.Style>
-                    <Button DockPanel.Dock="Right" Name="btnHostSizes" Content="Refresh Azure sizes" Padding="5,0" ToolTip="Requires Azure CLI sign-in. Reads available lab-compatible sizes in South Central US for this subscription."/>
+                    <Button DockPanel.Dock="Right" Name="btnHostSizes" Content="Refresh Azure sizes" Padding="5,0" ToolTip="Requires Azure CLI sign-in. Reads the lab-compatible sizes this subscription can use in the plan's Region (section 5), where the host VM is created."/>
                     <ComboBox Name="cmbHostSize" ItemsSource="{Binding Choices}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="True"/>
                   </DockPanel>
                 </Grid>
@@ -390,6 +494,7 @@ function Get-CurrentJson {
         LabName  = $script:LabData.LabName
         Version = $ALFVersion
         ClusterIdentifier = $ui.txtIdentifier.Text
+        SizingMode = [string]$script:SizingMode
         Settings = [ordered]@{ TemplateFolder = $ui.txtTemplates.Text; RolloutFolder = $ui.txtRollout.Text }
         Values   = @($values)
     }
@@ -400,8 +505,8 @@ function Get-ALFDomainNetbiosRow([string]$DomainFqdn) {
     $netbios = $DomainFqdn.Split('.')[0].ToUpperInvariant()
     if ($netbios.Length -gt 15) { $netbios = $netbios.Substring(0, 15) }
     [pscustomobject]@{
-        Key = 'DomainNetbios'; Group = '5. Active Directory'; Label = 'Domain NetBIOS name'; Value = $netbios
-        Description = 'The short (NetBIOS) name of the lab domain, used for sign-ins like CONTOSOLAB\Administrator. 07dc.DC-CreateForest.ps1 creates the domain with this name and the domain name in section 7 (Management - Domain). Usually the first part of the domain name in capitals. Choose it before 07dc runs - it cannot be changed afterwards.'
+        Key = 'DomainNetbios'; Group = '6. Active Directory'; Label = 'Domain NetBIOS name'; Value = $netbios
+        Description = 'The short (NetBIOS) name of the lab domain, used for sign-ins like CONTOSOLAB\Administrator. 07dc.DC-CreateForest.ps1 creates the domain with this name and the domain name in section 8 (Management - Domain). Usually the first part of the domain name in capitals. Choose it before 07dc runs - it cannot be changed afterwards.'
         Example = 'CONTOSOLAB'; Pattern = '^(?=.*[A-Za-z])[A-Za-z0-9-]{1,15}$'
         Hint = '1-15 letters, numbers or hyphens, with at least one letter, e.g. CONTOSOLAB'
         UsedIn = '07dc.DC-CreateForest.ps1, 08dc.DC-PostConfig.ps1, 08adm.Admin-Configure.ps1, 09dc.DC-PrepareADForAzureLocal.ps1, 12.Node-Configure.ps1'
@@ -410,11 +515,11 @@ function Get-ALFDomainNetbiosRow([string]$DomainFqdn) {
 }
 
 function Initialize-ALFDomainPlan($Plan) {
-    #Plans from 2.0.21 and older have no NetBIOS row - add it at the top of section 5, taken from the domain name
+    #Plans from 2.0.21 and older have no NetBIOS row - add it at the top of the Active Directory section, taken from the domain name
     $domain = $Plan.Values | Where-Object Key -eq 'DomainFqdn' | Select-Object -First 1
     if (-not $domain) { return }
     if ($domain.Description -match 'typed in') {
-        $domain.Description = 'Management tab. The Active Directory domain the nodes join. 07dc.DC-CreateForest.ps1 creates it, and the other lab scripts use it. Choose it before 07dc runs - the OU path in section 5 must end with this domain.'
+        $domain.Description = 'Management tab. The Active Directory domain the nodes join. 07dc.DC-CreateForest.ps1 creates it, and the other lab scripts use it. Choose it before 07dc runs - the OU path in section 6 must end with this domain.'
         $domain.UsedIn = 'Azure portal deployment wizard, 07dc.DC-CreateForest.ps1, 08dc.DC-PostConfig.ps1, 08adm.Admin-Configure.ps1, 12.Node-Configure.ps1'
     }
     if ($Plan.Values | Where-Object Key -eq 'DomainNetbios') { return }
@@ -431,7 +536,7 @@ function Initialize-ALFDomainPlan($Plan) {
 
 function Get-ALFImagePlanRows {
     [pscustomobject]@{
-        Key = 'AzureLocalImageRelease'; Group = '4. Azure Local cluster'; Label = 'Azure Local image release'; Value = '2608'
+        Key = 'AzureLocalImageRelease'; Group = '5. Azure Local cluster'; Label = 'Azure Local image release'; Value = '2608'
         Description = 'Which Azure Local release image (ISO) the host downloads and installs the nodes from, as YYMM: 2608 = August 2026. The host downloads https://aka.ms/hcireleaseimage/<release> to C:\ISO and keeps Microsoft''s file name (AzureLocal-<release>.iso if the name can''t be read); an ISO already in C:\ISO for the same release is used as is. Choose it before Prepare data disk (01) and Create node VMs (10). To move an existing lab to a newer version without a different ISO, set Target solution version below instead.'
         Example = '2608'; Pattern = '^2[6-9](0[1-9]|1[0-2])$'
         Hint = 'Pick 2601 to 2611 from the list (YYMM). 2611 may not be published yet - if its download fails, use Open page / the Azure portal, or choose 2610.'
@@ -439,7 +544,7 @@ function Get-ALFImagePlanRows {
         DifferentFrom = ''; Type = ''; Command = ''; Private = $false
     }
     [pscustomobject]@{
-        Key = 'TargetSolutionVersion'; Group = '4. Azure Local cluster'; Label = 'Target solution version (optional)'; Value = ''
+        Key = 'TargetSolutionVersion'; Group = '5. Azure Local cluster'; Label = 'Target solution version (optional)'; Value = ''
         Description = 'OPTIONAL. The Azure Local solution version the nodes are brought to when they register with Azure Arc (script 14), so you can plan to roll forward to a newer release without downloading a different ISO. Pick a supported version from the drop-down list (newest first) or type one. Format Major.YYMM.Build.Revision: in 12.2610.1004.57, 12 is the major line (OS 26100 / 24H2), 2610 is the October 2026 release train, 1004 is the build family and 57 is the revision. When Microsoft re-releases a build with a higher revision, Arc registration rejects the older one (Given TargetSolutionVersion ... is not valid), so always use the newest revision. For a release newer than the list, copy the full version from the Microsoft Learn page Azure Local release information - do not guess the build or revision. Leave it blank to pick from a list on each node when script 14 runs. The Node Console box Target version (next Arc run) overrides it on one node.'
         Example = '12.2610.1004.57'; Pattern = '^[0-9]+(\.[0-9]+){3}$'
         Hint = 'Pick from the list (blank = pick on the node), or type four numbers like 12.2610.1004.57 (Major.YYMM.Build.Revision). Replaced revisions are rejected by Arc.'
@@ -473,6 +578,63 @@ function Initialize-ALFImagePlan($Plan) {
     }
     if (-not $added) { $rows += $missing }
     $Plan.Values = $rows
+}
+
+#The Planning Console sections, in order.
+function Get-ALFPlanSections {
+    @(
+        '1. Getting started - Azure tenant and subscription'
+        '2. Super Host - Azure VM or on-premises Hyper-V host. This will host the VMs used in this lab'
+        '3. Lab network'
+        '4. Lab VMs - domain controller, admin station and Azure Local nodes'
+        '5. Azure Local cluster'
+        '6. Active Directory'
+        '7. Nodes'
+        '8. Azure portal deployment wizard'
+        '9. Admin station'
+    )
+}
+
+#Plans saved before 2.2.00 keep the guest VM sizing in section 2 ("Azure host VM - super-host ...") and number
+#the cluster sections 4-8. Move the guest rows to section 4 and renumber the later sections 5-9, keeping the
+#order inside each section. A row in a section this version doesn't know stays after the row it followed.
+function Initialize-ALFPlanSections($Plan) {
+    $sections = Get-ALFPlanSections
+    $guestKeys = @('DCVcpus', 'DCMemoryGB', 'AdminVcpus', 'AdminMemoryGB', 'NodeCount', 'NodeVcpus', 'NodeMemoryGB')
+    $titles = [ordered]@{ 'Getting started' = 1; 'Azure host VM' = 2; 'Super Host' = 2; 'Lab network' = 3; 'Lab VMs' = 4
+        'Azure Local cluster' = 5; 'Active Directory' = 6; 'Nodes' = 7; 'Azure portal deployment wizard' = 8; 'Admin station' = 9 }
+    #Help text that names a section by its old number
+    $renumbered = @(
+        @{ Key = 'CliCreateHostRG'; Old = 'Built from the values in groups 1, 2 and 4,'; New = 'Built from the values in groups 1, 2 and 5,' }
+        @{ Key = 'CliCreateHostVM'; Old = "Region is the plan's Region (section 4)"; New = "Region is the plan's Region (section 5)" }
+        @{ Key = 'CliCreateClusterRG'; Old = 'Built from the values in groups 1 and 4,'; New = 'Built from the values in groups 1 and 5,' }
+        @{ Key = 'DomainNetbios'; Old = 'the domain name in section 7 (Management - Domain)'; New = 'the domain name in section 8 (Management - Domain)' }
+        @{ Key = 'DomainFqdn'; Old = 'the OU path in section 5 must end'; New = 'the OU path in section 6 must end' }
+        @{ Key = 'NodeIPEnd'; Old = '(Number of Azure Local nodes in section 2,'; New = '(Number of Azure Local nodes in section 4,' }
+    )
+    $previous = 0
+    $index = 0
+    $placed = foreach ($row in @($Plan.Values)) {
+        $index++
+        $title = ([string]$row.Group) -replace '^\s*\d+\.\s*', ''
+        $section = 0
+        if ($row.Key -in $guestKeys) { $section = 4 }
+        else {
+            foreach ($name in $titles.Keys) { if ($title -ceq $name -or $title.StartsWith("$name ")) { $section = $titles[$name]; break } }
+        }
+        if ($section) {
+            if ($row.PSObject.Properties['Group']) { $row.Group = $sections[$section - 1] }
+            else { $row | Add-Member -NotePropertyName Group -NotePropertyValue $sections[$section - 1] }
+            $previous = $section
+        }
+        foreach ($change in $renumbered) {
+            if ($row.Key -eq $change.Key -and $row.PSObject.Properties['Description'] -and ([string]$row.Description).Contains($change.Old)) {
+                $row.Description = ([string]$row.Description).Replace($change.Old, $change.New)
+            }
+        }
+        [pscustomobject]@{ Row = $row; Section = $previous; Index = $index }
+    }
+    $Plan.Values = @($placed | Sort-Object Section, Index | ForEach-Object { $_.Row })
 }
 
 function Get-ALFImageReleaseChoices([string]$Selected) {
@@ -545,6 +707,7 @@ function Load-Values {
     Initialize-ALFNodeCountPlan $script:LabData
     Initialize-ALFDomainPlan $script:LabData
     Initialize-ALFImagePlan $script:LabData
+    Initialize-ALFPlanSections $script:LabData
     $identifier = [string]$script:LabData.ClusterIdentifier
     if (-not $identifier) {
         $cluster = $script:LabData.Values | Where-Object Key -eq 'ClusterName' | Select-Object -First 1
@@ -579,6 +742,17 @@ function Load-Values {
         if ("$($v.Group)" -match '^(\d+)\.' -and $SectionPhase.ContainsKey($Matches[1])) { $o.Phase = $SectionPhase[$Matches[1]] }
         $items.Add($o)
     }
+    #Sizing option (see Get-ALFPlanSizingChoice). Fasttrack, and a plan with no option chosen yet, always load with
+    #the recorded fasttrack values, locked, even if LabValues.json was edited by hand.
+    $read = Read-ALFSizingPresets $SizingPresetsFile
+    $script:SizingPresets = $read.Presets
+    foreach ($warning in $read.Warnings) { Write-Log "WARNING: $warning" }
+    $script:SizingMode = Get-ALFPlanSizingChoice $script:LabData
+    $enforced = if ($script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets.Fasttrack } else { $null }
+    $reset = @(Set-ALFSizingModeValues $items $script:SizingMode $enforced)
+    if (-not $script:SizingMode) { Write-Log "Choose a sizing option with the three buttons at the top. Until you do, the $(Get-SizingModeTitle 'Fasttrack') values are filled in and locked." }
+    elseif ($reset.Count) { Write-Log "$(Get-SizingModeTitle 'Fasttrack'): sizing reset to its recorded values ($($reset -join '; '))." }
+    Update-SizingModeButtons
 
     #Folders - default to the folder this tool is in, and a "Rollout" folder beside it
     $folders = Resolve-ALFRolloutFolders ([string]$script:LabData.Settings.TemplateFolder) ([string]$script:LabData.Settings.RolloutFolder) $PSScriptRoot $ALFVersion
@@ -622,6 +796,7 @@ function Save-Values {
     Initialize-ALFNodeCountPlan $disk
     Initialize-ALFDomainPlan $disk
     Initialize-ALFImagePlan $disk
+    Initialize-ALFPlanSections $disk
     foreach ($v in @($disk.Values)) {
         if ($onScreen.ContainsKey($v.Key)) { $v.Value = $onScreen[$v.Key] }
         $row = $items | Where-Object Key -eq $v.Key | Select-Object -First 1
@@ -632,6 +807,7 @@ function Save-Values {
     }
     $disk | Add-Member -NotePropertyName Version -NotePropertyValue $ALFVersion -Force
     $disk | Add-Member -NotePropertyName ClusterIdentifier -NotePropertyValue $script:AppliedIdentifier -Force
+    $disk | Add-Member -NotePropertyName SizingMode -NotePropertyValue ([string]$script:SizingMode) -Force
     if (-not $disk.Settings) {
         $disk | Add-Member -NotePropertyName Settings -NotePropertyValue ([pscustomobject]@{ TemplateFolder = ""; RolloutFolder = "" })
     }
@@ -646,22 +822,257 @@ function Save-Values {
     }
 }
 
+#The plan's sizing option: '' = none chosen yet (a new plan), otherwise Fasttrack, Starter or Crazy.
+#Plans saved before 2.2.00 have no SizingMode and use the starter template (the checks they were planned with).
+function Get-ALFPlanSizingChoice($Plan) {
+    $saved = if ($Plan) { $Plan.PSObject.Properties['SizingMode'] } else { $null }
+    if (-not $saved) { return 'Starter' }
+    if ([string]::IsNullOrWhiteSpace([string]$saved.Value)) { return '' }
+    return Get-ALFSizingMode ([string]$saved.Value)
+}
+
+#Sizing options. Applies the option's recorded values to the sizing rows ($Preset; none for Let's get crazy!!,
+#or when only the locks should change) and locks the rows for Fasttrack, and while no option is chosen ('').
+#Returns the changes as 'Label: old -> new'. With -Preview nothing is changed.
+function Set-ALFSizingModeValues($Rows, [string]$Mode, $Preset, [switch]$Preview) {
+    $keys = @((Get-ALFFasttrackSizing).Keys)
+    $locked = [string]::IsNullOrWhiteSpace($Mode) -or (Get-ALFSizingMode $Mode) -eq 'Fasttrack'
+    $changes = @()
+    foreach ($row in @($Rows)) {
+        if ($row.Key -notin $keys) { continue }
+        if ($Preset -and [string]$row.Value -cne [string]$Preset[$row.Key]) {
+            $changes += "$($row.Label): $($row.Value) -> $($Preset[$row.Key])"
+            if (-not $Preview) { $row.Value = [string]$Preset[$row.Key] }
+        }
+        if (-not $Preview) { $row.Locked = $locked }
+    }
+    return $changes
+}
+
+#Recorded fasttrack/starter values must pass the starter template checks offline, so a locked fasttrack plan
+#is never stuck invalid: the host size must be built in (or Custom) for its vCPU maximum and RAM to be known.
+#Returns '' when the values are usable, otherwise the reason.
+function Test-ALFSizingPreset($Preset) {
+    foreach ($key in (Get-ALFFasttrackSizing).Keys) {
+        if ([string]::IsNullOrWhiteSpace([string]$Preset[$key])) { return "$key has no value." }
+    }
+    $size = [string]$Preset['HostVMSize']
+    if ($size -ne 'Custom (on-premises)' -and -not (Get-ALFKnownHostSize $size)) {
+        return "$size is not a built-in size. Use Standard_D48als_v7, another built-in size or Custom (on-premises), so the values work without signing in to Azure."
+    }
+    try {
+        Test-ALFHostSizing $size ([string]$Preset['HostAvailableVcpus']) $null | Out-Null
+        $values = @{ SizingMode = 'Starter' }
+        foreach ($key in (Get-ALFFasttrackSizing).Keys) { $values[$key] = [string]$Preset[$key] }
+        Test-ALFLabSizing $values $null | Out-Null
+    }
+    catch { return $_.Exception.Message }
+    return ''
+}
+
+#Reads the fasttrack and starter template values. A missing file, option or value uses the built-in lab
+#defaults; values that fail Test-ALFSizingPreset are not used and are reported in Warnings.
+function Read-ALFSizingPresets([string]$Path) {
+    $presets = @{}
+    $warnings = @()
+    $file = $null
+    if ($Path -and (Test-Path -LiteralPath $Path)) {
+        try { $file = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+        catch { $warnings += "$Path could not be read ($($_.Exception.Message)); the built-in sizing values are used." }
+    }
+    foreach ($mode in 'Fasttrack', 'Starter') {
+        $preset = Get-ALFFasttrackSizing
+        $saved = if ($file -and $file.PSObject.Properties[$mode]) { $file.$mode } else { $null }
+        if ($saved) {
+            $candidate = Get-ALFFasttrackSizing
+            foreach ($key in @($candidate.Keys)) {
+                if ($saved.PSObject.Properties[$key]) { $candidate[$key] = ([string]$saved.$key).Trim() }
+            }
+            $problem = Test-ALFSizingPreset $candidate
+            if ($problem) { $warnings += "The $mode values in $Path are not used: $problem The built-in values are used instead." }
+            else { $preset = $candidate }
+        }
+        $presets[$mode] = $preset
+    }
+    return [pscustomobject]@{ Presets = $presets; Warnings = $warnings }
+}
+
+function Write-ALFSizingPresets([string]$Path, $Presets) {
+    $doc = [ordered]@{
+        Notes = 'Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size or Custom (on-premises). Delete this file to use the built-in values.'
+        Fasttrack = $Presets.Fasttrack
+        Starter = $Presets.Starter
+    }
+    $json = ($doc | ConvertTo-Json -Depth 4) -replace "(?<!`r)`n", "`r`n"
+    [IO.File]::WriteAllText($Path, $json + "`r`n", [Text.UTF8Encoding]::new($true))
+}
+
+function Format-ALFSizingPreset($Preset) {
+    "$($Preset.HostVMSize), $($Preset.HostAvailableVcpus) vCPUs, $($Preset.HostMemoryGB) GB RAM ($($Preset.HostMemoryReserveGB) GB reserved); " +
+    "DC $($Preset.DCVcpus) vCPUs/$($Preset.DCMemoryGB) GB; admin station $($Preset.AdminVcpus) vCPUs/$($Preset.AdminMemoryGB) GB; " +
+    "$($Preset.NodeCount) nodes at $($Preset.NodeVcpus) vCPUs/$($Preset.NodeMemoryGB) GB each"
+}
+
+#The fasttrack title follows its recorded number of nodes.
+function Get-SizingModeTitle([string]$Mode) {
+    switch (Get-ALFSizingMode $Mode) {
+        'Fasttrack' { "$($script:SizingPresets.Fasttrack.NodeCount)-Node Azure Local Fast Track" }
+        'Starter'   { 'Azure Local starter template' }
+        'Crazy'     { "Let's get crazy!!" }
+    }
+}
+
+#Azure Local starter template: picking a built-in or refreshed Azure size fills in its RAM and caps
+#Available vCPUs at its maximum, so the plan matches the SKU without retyping.
+function Set-GuidedHostSize {
+    if ((Get-ALFSizingMode $script:SizingMode) -ne 'Starter') { return }
+    $size   = $items | Where-Object Key -eq 'HostVMSize' | Select-Object -First 1
+    $memory = $items | Where-Object Key -eq 'HostMemoryGB' | Select-Object -First 1
+    $cpus   = $items | Where-Object Key -eq 'HostAvailableVcpus' | Select-Object -First 1
+    if (-not $size -or -not $memory -or -not $cpus) { return }
+    $subscription = ($items | Where-Object Key -eq 'SubscriptionId').Value
+    $region = ($items | Where-Object Key -eq 'ArcRegion').Value
+    $sku = if ($script:HostSkuContext -ceq "$subscription|$region") { $script:HostSkus | Where-Object name -ceq $size.Value | Select-Object -First 1 } else { $null }
+    $spec = Get-ALFHostSizeSpec $size.Value $sku
+    if (-not $spec) { return }
+    if ([string]$memory.Value -cne [string]$spec.MemoryGB) {
+        Write-Log "Starter template: $($size.Value) has $($spec.MemoryGB) GB RAM, so SuperHost RAM is now $($spec.MemoryGB) (was $($memory.Value))."
+        $memory.Value = [string]$spec.MemoryGB
+    }
+    $count = 0
+    if ([int]::TryParse([string]$cpus.Value, [ref]$count) -and $count -gt $spec.Vcpus) {
+        Write-Log "Starter template: $($size.Value) has at most $($spec.Vcpus) vCPUs, so Available vCPUs is now $($spec.Vcpus) (was $count)."
+        $cpus.Value = [string]$spec.Vcpus
+    }
+}
+
+#No option chosen yet: all three show their light tint. Then the chosen one is dark and the other two are grey.
+function Update-SizingModeButtons {
+    $mode = [string]$script:SizingMode
+    $buttons = @{ Fasttrack = $ui.btnModeFasttrack; Starter = $ui.btnModeStarter; Crazy = $ui.btnModeCrazy }
+    foreach ($name in $buttons.Keys) {
+        $buttons[$name].Tag = if (-not $mode) { $null } elseif ($name -eq $mode) { 'Selected' } else { 'Muted' }
+    }
+    $ui.txtFasttrackTitle.Text = Get-SizingModeTitle 'Fasttrack'
+    $ui.btnModeFasttrack.ToolTip = "Sets these values and locks the sizing rows in sections 2 and 4: $(Format-ALFSizingPreset $script:SizingPresets.Fasttrack).`nRight-click to save the current sizing as the Fast Track values."
+    $ui.btnModeStarter.ToolTip = "Sets these values (asking first if they change yours) and unlocks the sizing rows: $(Format-ALFSizingPreset $script:SizingPresets.Starter). The lab minimums and recommendations apply, and picking a built-in or refreshed Azure size fills in its SuperHost RAM and caps Available vCPUs at its maximum.`nRight-click to save the current sizing as the starter template values."
+}
+
+function Select-SizingMode([string]$Mode) {
+    $ui.grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true) | Out-Null
+    $Mode = Get-ALFSizingMode $Mode
+    $title = Get-SizingModeTitle $Mode
+    $preset = if ($Mode -in 'Fasttrack', 'Starter') { $script:SizingPresets[$Mode] } else { $null }
+    if ($preset) {
+        $preview = @(Set-ALFSizingModeValues $items $Mode $preset -Preview)
+        if ($preview.Count -and $Mode -eq 'Fasttrack') {
+            $answer = [System.Windows.MessageBox]::Show("$title sets its values and locks the sizing rows. It changes:`n`n$($preview -join "`n")`n`nContinue?",
+                "1. ALF Lab Builder - Planning Console", "YesNo", "Question")
+            if ($answer -ne "Yes") { Write-Log 'Sizing option not changed.'; return }
+        }
+        elseif ($preview.Count) {
+            $stay = if ($script:SizingMode) { "stay on $(Get-SizingModeTitle $script:SizingMode)" } else { 'choose a sizing option later' }
+            $answer = [System.Windows.MessageBox]::Show("Use the $title values? They change:`n`n$($preview -join "`n")`n`nYes - use them.`nNo - keep your current values.`nCancel - $stay.",
+                "1. ALF Lab Builder - Planning Console", "YesNoCancel", "Question")
+            if ($answer -eq "Cancel") { Write-Log 'Sizing option not changed.'; return }
+            if ($answer -eq "No") { $preset = $null }
+        }
+    }
+    $changes = @(Set-ALFSizingModeValues $items $Mode $preset)
+    $script:SizingMode = $Mode
+    Update-SizingModeButtons
+    switch ($Mode) {
+        'Fasttrack' { Write-Log "Sizing option: $title. Its values are set and the sizing rows in sections 2 and 4 are locked; choose another option to change them." }
+        'Starter'   { Write-Log "Sizing option: $title. The sizing rows are unlocked; the lab minimums and recommendations apply, and picking an Azure size fills in its RAM and vCPU limit." }
+        'Crazy'     { Write-Log "Sizing option: $title No lab minimums, recommendations or SKU RAM match, here and in scripts 00, 04dc, 04adm and 10. Guests must still fit the SuperHost RAM and vCPUs." }
+    }
+    foreach ($change in $changes) { Write-Log "  $change" }
+    if ($Mode -eq 'Starter') { Set-GuidedHostSize }
+    Update-HostSizingStatus | Out-Null
+    Update-LabSizingStatus | Out-Null
+    Update-Commands
+    Update-Details
+}
+
+#Right-click menu of the fasttrack and starter template buttons
+function Save-SizingPreset([string]$Mode, [switch]$BuiltIn) {
+    $ui.grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true) | Out-Null
+    $title = Get-SizingModeTitle $Mode
+    $preset = Get-ALFFasttrackSizing
+    if (-not $BuiltIn) {
+        foreach ($key in @($preset.Keys)) { $preset[$key] = ([string]($items | Where-Object Key -eq $key | Select-Object -First 1).Value).Trim() }
+        $problem = Test-ALFSizingPreset $preset
+        if ($problem) {
+            Write-Log "The $title values were not saved: $problem"
+            [System.Windows.MessageBox]::Show("The current sizing can't be saved as the $title values:`n`n$problem", "1. ALF Lab Builder - Planning Console", "OK", "Warning") | Out-Null
+            return
+        }
+    }
+    $what = if ($BuiltIn) { 'Set the {0} values back to the built-in values?' -f $title } else { 'Save the current sizing as the {0} values?' -f $title }
+    $answer = [System.Windows.MessageBox]::Show("$what`n`n$(Format-ALFSizingPreset $preset)`n`nThey are saved in $SizingPresetsFile and used by every plan opened with this Planning Console.",
+        "1. ALF Lab Builder - Planning Console", "YesNo", "Question")
+    if ($answer -ne "Yes") { Write-Log "The $title values were not changed."; return }
+    $script:SizingPresets[$Mode] = $preset
+    Write-ALFSizingPresets $SizingPresetsFile $script:SizingPresets
+    Write-Log "Saved the $(Get-SizingModeTitle $Mode) values in ${SizingPresetsFile}: $(Format-ALFSizingPreset $preset)"
+    #A plan on fasttrack, or with no option chosen yet, always has the fasttrack values
+    if ($Mode -eq 'Fasttrack' -and [string]$script:SizingMode -in '', 'Fasttrack') {
+        foreach ($change in @(Set-ALFSizingModeValues $items 'Fasttrack' $preset)) { Write-Log "  $change" }
+        Update-HostSizingStatus | Out-Null
+        Update-LabSizingStatus | Out-Null
+        Update-Commands
+    }
+    Update-SizingModeButtons
+}
+
+function Open-SizingPresets {
+    if (-not (Test-Path -LiteralPath $SizingPresetsFile)) { Write-ALFSizingPresets $SizingPresetsFile $script:SizingPresets }
+    Start-Process notepad.exe "`"$SizingPresetsFile`""
+    Write-Log "Opened $SizingPresetsFile in Notepad. Save it there, then click Reload to use the new values."
+}
+
+function New-SizingPresetMenu([string]$Mode) {
+    $label = if ($Mode -eq 'Fasttrack') { 'Fast Track' } else { 'starter template' }
+    $menu = New-Object System.Windows.Controls.ContextMenu
+    foreach ($entry in @(
+        @{ Header = "Save current sizing as the $label values"; Action = 'Save' },
+        @{ Header = "Reset the $label values to the built-in values"; Action = 'Reset' },
+        @{ Header = 'Open SizingPresets.json'; Action = 'Open' })) {
+        $item = New-Object System.Windows.Controls.MenuItem
+        $item.Header = $entry.Header
+        $item.Tag = "$Mode|$($entry.Action)"
+        $item.Add_Click({
+            param($sender, $e)
+            $mode, $action = ([string]$sender.Tag).Split('|')
+            switch ($action) {
+                'Save'  { Save-SizingPreset $mode }
+                'Reset' { Save-SizingPreset $mode -BuiltIn }
+                'Open'  { Open-SizingPresets }
+            }
+        })
+        $menu.Items.Add($item) | Out-Null
+    }
+    return $menu
+}
+
 function Refresh-HostSizes {
     $script:HostSkus = @()
     $script:HostSkuContext = ''
     try {
         $subscription = ($items | Where-Object Key -eq 'SubscriptionId').Value
+        #The host VM is created in the plan's Region (ArcRegion), so sizes are read for that region.
+        $region = ($items | Where-Object Key -eq 'ArcRegion').Value
         $window.Cursor = [System.Windows.Input.Cursors]::Wait
-        $skus = @(Get-ALFHostSkus $subscription 'southcentralus')
-        if (-not $skus.Count) { throw 'Azure returned no eligible sizes. Check region, subscription access and SKU restrictions.' }
+        $skus = @(Get-ALFHostSkus $subscription $region)
+        if (-not $skus.Count) { throw "Azure returned no eligible sizes in $region. Check region, subscription access and SKU restrictions." }
         $script:HostSkus = $skus
-        $script:HostSkuContext = "$subscription|southcentralus"
+        $script:HostSkuContext = "$subscription|$region"
         $row = $items | Where-Object Key -eq 'HostVMSize'
         $selectedSize = $row.Value
         $row.Choices.Clear()
         foreach ($choice in Get-ALFHostSizeChoices $selectedSize $skus) { $row.Choices.Add($choice) }
         $row.Value = $selectedSize
-        Write-Log "Loaded $($skus.Count) lab-compatible Azure sizes. Capacity and quota must still be checked before deployment."
+        Write-Log "Loaded $($skus.Count) lab-compatible Azure sizes in $region. Capacity and quota must still be checked before deployment."
     }
     catch { Write-Log "Host sizes not refreshed: $($_.Exception.Message)" }
     finally {
@@ -676,7 +1087,8 @@ function Update-HostSizingStatus {
     $count = $items | Where-Object Key -eq 'HostAvailableVcpus'
     if (-not $size -or -not $count) { return $false }
     $subscription = ($items | Where-Object Key -eq 'SubscriptionId').Value
-    $sku = if ($script:HostSkuContext -ceq "$subscription|southcentralus") { $script:HostSkus | Where-Object name -ceq $size.Value | Select-Object -First 1 } else { $null }
+    $region = ($items | Where-Object Key -eq 'ArcRegion').Value
+    $sku = if ($script:HostSkuContext -ceq "$subscription|$region") { $script:HostSkus | Where-Object name -ceq $size.Value | Select-Object -First 1 } else { $null }
     try {
         $maximum = Test-ALFHostSizing $size.Value $count.Value $sku
         if ($size.Value -eq 'Custom (on-premises)') {
@@ -710,12 +1122,15 @@ function Update-LabSizingStatus {
     $script:LabSizingWarning = ''
     $map = @{}
     foreach ($row in $items) { $map[$row.Key] = $row.Value }
+    $map['SizingMode'] = Get-ALFSizingMode $script:SizingMode
+    $crazy = $map['SizingMode'] -eq 'Crazy'
     foreach ($field in Get-ALFGuestSizingFields) {
         $row = $items | Where-Object Key -eq $field.Key | Select-Object -First 1
         if ($row) {
             $number = 0
-            $row.Status = if (-not ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $field.Minimum)) { 'Invalid sizing' }
-                elseif ($field.Recommended -and $number -lt $field.Recommended) { 'Below recommended' } else { 'OK' }
+            $minimum = if ($crazy) { 1 } else { $field.Minimum }
+            $row.Status = if (-not ($row.Value -match '^[1-9][0-9]*$' -and [int]::TryParse($row.Value, [ref]$number) -and $number -ge $minimum)) { 'Invalid sizing' }
+                elseif (-not $crazy -and $field.Recommended -and $number -lt $field.Recommended) { 'Below recommended' } else { 'OK' }
             $row.Hint = $field.Detail
         }
     }
@@ -726,11 +1141,12 @@ function Update-LabSizingStatus {
         $countRow.Hint = $default.Hint
     }
     $subscription = $map.SubscriptionId
-    $sku = if ($script:HostSkuContext -ceq "$subscription|southcentralus") { $script:HostSkus | Where-Object name -ceq $map.HostVMSize | Select-Object -First 1 } else { $null }
+    $sku = if ($script:HostSkuContext -ceq "$subscription|$($map.ArcRegion)") { $script:HostSkus | Where-Object name -ceq $map.HostVMSize | Select-Object -First 1 } else { $null }
     try {
         $budget = Test-ALFLabSizing $map $sku
         $script:LabSizingWarning = $budget.Warning
-        $ui.txtSizingSummary.Text = "$($budget.NodeCount) nodes: $($budget.GuestMemoryGB) / $($budget.AllocatableMemoryGB) GB guest RAM; $($budget.RemainingHostMemoryGB) GB remains for SuperHost ($($budget.HostReserveGB) GB reserved). $($budget.GuestVcpus) guest vCPUs / $($budget.HostVcpus) host vCPUs. $($budget.Warning)"
+        $choose = if (-not $script:SizingMode) { 'Choose a sizing option above (the Fast Track values are shown until you do). ' } else { '' }
+        $ui.txtSizingSummary.Text = "$choose$($budget.NodeCount) nodes: $($budget.GuestMemoryGB) / $($budget.AllocatableMemoryGB) GB guest RAM; $($budget.RemainingHostMemoryGB) GB remains for SuperHost ($($budget.HostReserveGB) GB reserved). $($budget.GuestVcpus) guest vCPUs / $($budget.HostVcpus) host vCPUs. $($budget.Warning)"
         $ui.txtSizingSummary.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($(if ($budget.Warning) { '#8A6100' } else { '#107C10' }))
         return $true
     }
@@ -993,6 +1409,8 @@ function Invoke-Rollout {
         if ($i.Type -eq "optional") { $map[$i.Key] = ([string]$i.Value).Trim() }
         elseif (-not [string]::IsNullOrWhiteSpace($i.Value)) { $map[$i.Key] = $i.Value }
     }
+    #The sizing option is not a table row; ALFGuestSizing.ps1 passes it to the VM-creation checks.
+    $map['SizingMode'] = Get-ALFSizingMode $script:SizingMode
 
     $files = @(Get-ALFRolloutTemplateFiles $tpl)
     $pattern = '\{\{([A-Za-z0-9_]+)\}\}'
@@ -1093,6 +1511,11 @@ $ui.txtIdentifier.Add_TextChanged({ Set-ClusterIdentifier -Quiet | Out-Null })
 $ui.btnApplyIdentifier.Add_Click({
     if (Set-ClusterIdentifier -Apply) { Test-Values -Quiet | Out-Null }
 })
+$ui.btnModeFasttrack.Add_Click({ Select-SizingMode 'Fasttrack' })
+$ui.btnModeStarter.Add_Click({   Select-SizingMode 'Starter' })
+$ui.btnModeCrazy.Add_Click({     Select-SizingMode 'Crazy' })
+$ui.btnModeFasttrack.ContextMenu = New-SizingPresetMenu 'Fasttrack'
+$ui.btnModeStarter.ContextMenu   = New-SizingPresetMenu 'Starter'
 
 #Keep the command rows up to date as values are edited
 $window.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]{
@@ -1102,7 +1525,7 @@ $window.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows
 $window.AddHandler([System.Windows.Controls.Primitives.Selector]::SelectionChangedEvent, [System.Windows.Controls.SelectionChangedEventHandler]{
     param($sender, $e)
     if ($e.OriginalSource -is [System.Windows.Controls.ComboBox] -and $e.OriginalSource.Name -eq 'cmbHostSize') {
-        $window.Dispatcher.BeginInvoke([action]{ Update-HostSizingStatus | Out-Null; Update-LabSizingStatus | Out-Null; Update-Commands; Update-Details }) | Out-Null
+        $window.Dispatcher.BeginInvoke([action]{ Set-GuidedHostSize; Update-HostSizingStatus | Out-Null; Update-LabSizingStatus | Out-Null; Update-Commands; Update-Details }) | Out-Null
     }
     elseif ($e.OriginalSource -is [System.Windows.Controls.ComboBox] -and $e.OriginalSource.Name -in 'cmbImageRelease', 'cmbNodeCount', 'cmbTargetVersion') {
         $window.Dispatcher.BeginInvoke([action]{ Test-Values -Quiet | Out-Null; Update-Details }) | Out-Null
@@ -1130,6 +1553,12 @@ $ui.grid.Add_SelectionChanged({ Update-Commands; Update-Details })
 $script:SecretWarned = $false
 $ui.grid.Add_BeginningEdit({
     param($sender, $e)
+    if ($e.Row.Item.Locked) {
+        $e.Cancel = $true
+        if ($script:SizingMode) { Write-Log "$($e.Row.Item.Label) is locked by $(Get-SizingModeTitle 'Fasttrack'). Choose Azure Local starter template or Let's get crazy!! to change it." }
+        else { Write-Log "$($e.Row.Item.Label) is locked until you choose a sizing option at the top. Choose Azure Local starter template or Let's get crazy!! to change it." }
+        return
+    }
     if ($e.Row.Item.Type -eq "secret" -and -not $script:SecretWarned) {
         $script:SecretWarned = $true
         [System.Windows.MessageBox]::Show(

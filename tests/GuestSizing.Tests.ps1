@@ -87,6 +87,26 @@ Assert-Throws { Test-ALFLabSizing $badCustom } 'The same minimum host CPU requir
 $badCustom = $custom.Clone(); $badCustom.HostMemoryGB = '95'
 Assert-Throws { Test-ALFLabSizing $badCustom } 'The same minimum host RAM requirement applies on-premises.'
 
+Assert (@('', 'starter', '{{SizingMode}}', 'unknown' | Where-Object { (Get-ALFSizingMode $_) -ne 'Starter' }).Count -eq 0 -and (Get-ALFSizingMode 'crazy') -eq 'Crazy' -and (Get-ALFSizingMode 'FASTTRACK') -eq 'Fasttrack') 'A blank, unknown or unfilled sizing option is the starter template; names match in any case.'
+$fast = Get-ALFFasttrackSizing
+$exampleByKey = @{}; foreach ($row in (Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'LabValues.example.json') -Raw | ConvertFrom-Json).Values) { $exampleByKey[$row.Key] = $row.Value }
+Assert ($fast.Count -eq 11 -and @($fast.Keys | Where-Object { $exampleByKey[$_] -cne $fast[$_] }).Count -eq 0) 'Fasttrack sets the same sizing a new plan starts with.'
+$fastValues = @{ SizingMode = 'Fasttrack' }; foreach ($key in $fast.Keys) { $fastValues[$key] = $fast[$key] }
+$fastBudget = Test-ALFLabSizing $fastValues
+Assert ($fastBudget.NodeCount -eq 2 -and $fastBudget.GuestMemoryGB -eq 78 -and $fastBudget.RemainingHostMemoryGB -eq 18) 'Fasttrack is the default 2-node lab on Standard_D48als_v7.'
+$tiny = @{ HostVMSize='Standard_D48als_v7'; HostAvailableVcpus='8'; HostMemoryGB='64'; HostMemoryReserveGB='4'
+    DCVcpus='1'; DCMemoryGB='1'; AdminVcpus='1'; AdminMemoryGB='2'; NodeVcpus='4'; NodeMemoryGB='16'; NodeCount='2' }
+Assert-Throws { Test-ALFLabSizing $tiny } 'The starter template keeps the lab minimums.'
+$tiny.SizingMode = 'Crazy'
+$crazyBudget = Test-ALFLabSizing $tiny
+Assert ($crazyBudget.GuestMemoryGB -eq 35 -and $crazyBudget.Warning -match 'No guardrails' -and $crazyBudget.Warning -notmatch 'recommended|unverified') 'Let''s get crazy!! drops the lab minimums, recommendations and the D48als_v7 RAM match, and says so.'
+$over = $tiny.Clone(); $over.NodeMemoryGB = '30'
+Assert-Throws { Test-ALFLabSizing $over } 'Let''s get crazy!! still stops guests that need more RAM than the SuperHost has after its reserve.'
+$wide = $tiny.Clone(); $wide.NodeVcpus = '9'
+Assert-Throws { Test-ALFLabSizing $wide } 'Let''s get crazy!! still stops a guest with more vCPUs than the SuperHost.'
+$zero = $tiny.Clone(); $zero.DCMemoryGB = '0'
+Assert-Throws { Test-ALFLabSizing $zero } 'Let''s get crazy!! still needs positive whole numbers.'
+
 $plan = [pscustomobject]@{ ClusterIdentifier='3222'; Values=@(
     [pscustomobject]@{Key='HostAvailableVcpus';Group='2. Host';Value='20'},
     [pscustomobject]@{Key='HostVMName';Group='2. Host';Value='LABHOST3222-vm'}
@@ -138,6 +158,15 @@ try {
     Assert $true 'A custom host matching declared capacity can create the planned guests.'
     $script:HostInfo.NumberOfLogicalProcessors = 32
     Assert-Throws { Assert-ALFGuestSizingHost $custom $customBudget } 'Manual on-premises sizing must not hide an undersized real host.'
+    $script:HostInfo.NumberOfLogicalProcessors = 8; $script:HostInfo.TotalPhysicalMemory = 64GB
+    Assert-ALFGuestSizingHost $tiny $crazyBudget 3>$null
+    Assert $true 'Let''s get crazy!! creates guests on an 8-vCPU host planned for 8 vCPUs.'
+    $starterTiny = $tiny.Clone(); $starterTiny.SizingMode = 'Starter'
+    Assert-Throws { Assert-ALFGuestSizingHost $starterTiny $crazyBudget } 'The starter template keeps the 12-vCPU real-host minimum.'
+    $script:HostInfo.NumberOfLogicalProcessors = 6
+    Assert-Throws { Assert-ALFGuestSizingHost $tiny $crazyBudget } 'Let''s get crazy!! still stops when the real host has fewer vCPUs than planned.'
+    $script:HostInfo.NumberOfLogicalProcessors = 8; $script:HostInfo.TotalPhysicalMemory = 32GB
+    Assert-Throws { Assert-ALFGuestSizingHost $tiny $crazyBudget } 'Let''s get crazy!! still stops when the real host has less RAM than planned.'
 } finally { Remove-Item function:Get-CimInstance }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -148,6 +177,9 @@ $fn = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDef
 $items = @($values.GetEnumerator() | ForEach-Object {[pscustomobject]@{Key=$_.Key;Value=$_.Value;Status='';Hint=''}})
 $ui = @{txtSizingSummary=[Windows.Controls.TextBlock]::new()}
 $script:HostSkus = @(); $script:HostSkuContext = ''
+$script:SizingMode = ''
+Assert ((Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '^Choose a sizing option above \(the Fast Track values are shown until you do\)\. 2 nodes: 78 / 80') 'Until a sizing option is chosen, the summary asks for one.'
+$script:SizingMode = 'Starter'
 Assert (Update-LabSizingStatus) 'Planning accepts the default budget even without Azure refresh.'
 Assert ($ui.txtSizingSummary.Text -match '78 / 80' -and $ui.txtSizingSummary.Text -match '28 guest vCPUs / 20') 'Show RAM headroom and shared CPU allocations together.'
 ($items | Where-Object Key -eq 'HostAvailableVcpus').Value = '16'
@@ -173,6 +205,11 @@ Assert ($ui.txtSizingSummary.Text -match '^INVALID LAB SIZING:') 'Expose the act
 ($items | Where-Object Key -eq 'DCMemoryGB').Value = ''
 Update-LabSizingStatus | Out-Null
 Assert (($items | Where-Object Key -eq 'NodeVcpus').Status -eq 'Invalid sizing' -and ($items | Where-Object Key -eq 'DCMemoryGB').Status -eq 'Invalid sizing') 'Several invalid input fields must not be shown as OK when the first validation failure is reported.'
+foreach ($row in $items) { if ($tiny.ContainsKey($row.Key)) { $row.Value = $tiny[$row.Key] } }
+$script:SizingMode = 'Crazy'
+Assert ((Update-LabSizingStatus) -and @($items | Where-Object { $_.Key -in $tiny.Keys -and $_.Status -notin '', 'OK' }).Count -eq 0 -and $ui.txtSizingSummary.Text -match 'No guardrails') 'Let''s get crazy!! shows small sizes as OK, never Below recommended, and says the guardrails are off.'
+$script:SizingMode = 'Starter'
+Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'HostMemoryGB').Status -eq 'Invalid sizing') 'The starter template flags the same sizes again.'
 
 foreach ($name in 'Get-ALFImagePlanRows', 'Initialize-ALFImagePlan') {
     . ([scriptblock]::Create($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)[0].Extent.Text))
@@ -201,4 +238,88 @@ Assert ($targetRow.Description -eq $imageRows[1].Description -and $targetRow.Exa
 Assert ($imageRows[1].Description -match 'not valid' -and $imageRows[1].Description -notmatch '\b12\.2610\.1004\.5[05]\b') 'The help text explains that Arc rejects replaced revisions and does not cite one.'
 $testValues = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-Values'}, $true)[0].Extent.Text
 Assert ($testValues.Contains('Get-ALFTargetSolutionVersionWarning $i.Value') -and $testValues.Contains('$problems++')) 'Check values counts a replaced target version as a problem.'
+
+foreach ($name in 'Get-ALFPlanSections', 'Initialize-ALFPlanSections', 'Get-ALFPlanSizingChoice', 'Set-ALFSizingModeValues', 'Test-ALFSizingPreset', 'Read-ALFSizingPresets', 'Write-ALFSizingPresets', 'Format-ALFSizingPreset') {
+    . ([scriptblock]::Create($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)[0].Extent.Text))
+}
+$sections = @(Get-ALFPlanSections)
+$oldHost = '2. Azure host VM - super-host for the domain controller, admin station and Azure Local nodes'
+function New-PlanRow($Key, $Group, $Description = '') { [pscustomobject]@{ Key = $Key; Group = $Group; Value = 'kept'; Description = $Description } }
+$oldPlan = [pscustomobject]@{ Values = @(
+    (New-PlanRow 'TenantId' '1. Getting started - Azure tenant and subscription'),
+    (New-PlanRow 'HostVMSize' $oldHost), (New-PlanRow 'HostVMName' $oldHost), (New-PlanRow 'HostMemoryReserveGB' $oldHost),
+    (New-PlanRow 'DCVcpus' $oldHost), (New-PlanRow 'NodeCount' $oldHost), (New-PlanRow 'NodeMemoryGB' $oldHost),
+    (New-PlanRow 'CliCreateHostVM' $oldHost "Uses this plan. Region is the plan's Region (section 4), the same as script 00."),
+    (New-PlanRow 'HostAdminName' $oldHost), (New-PlanRow 'LabSubnet' '3. Lab network'),
+    (New-PlanRow 'ArcRegion' '4. Azure Local cluster'), (New-PlanRow 'OUPath' '5. Active Directory'),
+    (New-PlanRow 'NodeIPEnd' '6. Nodes' 'One address per planned node (Number of Azure Local nodes in section 2, default 2, up to 16).'),
+    (New-PlanRow 'DomainFqdn' '7. Azure portal deployment wizard' 'Choose it before 07dc runs - the OU path in section 5 must end with this domain.'),
+    (New-PlanRow 'AdminStationName' '8. Admin station'), (New-PlanRow 'MyNote' 'Extras')
+) }
+Initialize-ALFPlanSections $oldPlan
+$migrated = $oldPlan | ConvertTo-Json -Depth 4
+$groupOf = @{}; foreach ($row in $oldPlan.Values) { $groupOf[$row.Key] = $row.Group }
+Assert ((@($oldPlan.Values | ForEach-Object Key) -join ',') -eq 'TenantId,HostVMSize,HostVMName,HostMemoryReserveGB,CliCreateHostVM,HostAdminName,LabSubnet,DCVcpus,NodeCount,NodeMemoryGB,ArcRegion,OUPath,NodeIPEnd,DomainFqdn,AdminStationName,MyNote') 'Plans saved before 2.2.00: the guest VM rows move to section 4 after the lab network, in their old order, and the Super Host rows stay in section 2.'
+Assert ($groupOf.HostAdminName -ceq $sections[1] -and $groupOf.HostMemoryReserveGB -ceq $sections[1] -and $groupOf.NodeCount -ceq $sections[3] -and $groupOf.ArcRegion -ceq $sections[4] -and $groupOf.NodeIPEnd -ceq $sections[6] -and $groupOf.AdminStationName -ceq $sections[8] -and $groupOf.MyNote -ceq 'Extras' -and @($oldPlan.Values | Where-Object Value -ne 'kept').Count -eq 0) 'Old sections 4-8 become 5-9; values and unknown sections are kept.'
+$help = @{}; foreach ($row in $oldPlan.Values) { $help[$row.Key] = $row.Description }
+Assert ($help.CliCreateHostVM -match 'Region \(section 5\)' -and $help.NodeIPEnd -match 'nodes in section 4,' -and $help.DomainFqdn -match 'OU path in section 6') 'Help text that names a section is renumbered.'
+Initialize-ALFPlanSections $oldPlan
+Assert (($oldPlan | ConvertTo-Json -Depth 4) -ceq $migrated) 'Upgrading the sections again changes nothing.'
+$examplePlan = Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'LabValues.example.json') -Raw | ConvertFrom-Json
+$exampleJson = $examplePlan | ConvertTo-Json -Depth 6
+Initialize-ALFPlanSections $examplePlan
+$sectionIndex = @($examplePlan.Values | ForEach-Object { [array]::IndexOf($sections, $_.Group) })
+Assert (($examplePlan | ConvertTo-Json -Depth 6) -ceq $exampleJson -and $sectionIndex -notcontains -1 -and (($sectionIndex | Sort-Object) -join ',') -eq ($sectionIndex -join ',')) 'New plans already use the nine sections, in order.'
+Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[1] | ForEach-Object Key) -join ',') -eq 'HostVMSize,HostResourceGroup,CliCreateHostRG,HostVMName,HostAvailableVcpus,HostMemoryGB,HostMemoryReserveGB,CliCreateHostVM,HostAdminName,HostAdminPassword' -and $sections[1] -ceq '2. Super Host - Azure VM or on-premises Hyper-V host. This will host the VMs used in this lab') 'Section 2 is only the Super Host.'
+Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[3] | ForEach-Object Key) -join ',') -eq 'DCVcpus,DCMemoryGB,AdminVcpus,AdminMemoryGB,NodeCount,NodeVcpus,NodeMemoryGB') 'Section 4 holds the lab VM sizing.'
+$phaseCode = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$SectionPhase' } | Select-Object -First 1
+. ([scriptblock]::Create($phaseCode.Extent.Text))
+Assert ((@(1..9 | ForEach-Object { $SectionPhase["$_"] }) -join ',') -eq 'Lab,Lab,Lab,Lab,Cluster,Cluster,Cluster,Cluster,Lab') 'Section 4 is blue like the other lab sections; 5-8 are the purple cluster sections.'
+
+function New-SizingRow($Key, $Value) { [pscustomobject]@{ Key = $Key; Label = "$Key label"; Value = $Value; Locked = $false } }
+$sizingRows = @((New-SizingRow 'HostVMSize' 'Standard_E32s_v5'), (New-SizingRow 'HostMemoryGB' '256'), (New-SizingRow 'NodeCount' '3'), (New-SizingRow 'NodeVcpus' '12'), (New-SizingRow 'HostVMName' 'LABHOST2200-vm'))
+$preview = @(Set-ALFSizingModeValues $sizingRows 'Fasttrack' $fast -Preview)
+Assert ($preview.Count -eq 3 -and $preview[0] -ceq 'HostVMSize label: Standard_E32s_v5 -> Standard_D48als_v7' -and $sizingRows[0].Value -eq 'Standard_E32s_v5' -and -not $sizingRows[0].Locked) 'Fasttrack lists what it would change before anything is changed.'
+$changed = @(Set-ALFSizingModeValues $sizingRows 'Fasttrack' $fast)
+Assert ($changed.Count -eq 3 -and (@($sizingRows[0..3] | ForEach-Object Value) -join ',') -eq 'Standard_D48als_v7,96,2,12' -and @($sizingRows[0..3] | Where-Object { -not $_.Locked }).Count -eq 0 -and $sizingRows[4].Value -eq 'LABHOST2200-vm' -and -not $sizingRows[4].Locked) 'Fasttrack sets and locks only the sizing rows.'
+Assert (@(Set-ALFSizingModeValues $sizingRows 'Fasttrack' $fast).Count -eq 0) 'Choosing fasttrack again changes nothing.'
+$null = Set-ALFSizingModeValues $sizingRows 'Crazy' $null
+Assert (@($sizingRows | Where-Object Locked).Count -eq 0 -and $sizingRows[0].Value -eq 'Standard_D48als_v7') 'Let''s get crazy!! unlocks the sizing rows and keeps their values.'
+$starterValues = Get-ALFFasttrackSizing; $starterValues.NodeCount = '3'
+$starterChanges = @(Set-ALFSizingModeValues $sizingRows 'Starter' $starterValues)
+Assert ($starterChanges.Count -eq 1 -and $sizingRows[2].Value -eq '3' -and @($sizingRows | Where-Object Locked).Count -eq 0) 'The starter template applies its recorded values and leaves the rows editable.'
+$unchosen = @(Set-ALFSizingModeValues $sizingRows '' $fast)
+Assert ($unchosen.Count -eq 1 -and $sizingRows[2].Value -eq '2' -and @($sizingRows[0..3] | Where-Object { -not $_.Locked }).Count -eq 0 -and -not $sizingRows[4].Locked) 'Until an option is chosen, the fasttrack values are filled in and locked.'
+$choices = foreach ($plan in [pscustomobject]@{ Values = @() }, [pscustomobject]@{ SizingMode = '' }, [pscustomobject]@{ SizingMode = ' ' }, [pscustomobject]@{ SizingMode = 'crazy' }, [pscustomobject]@{ SizingMode = 'Fasttrack' }, [pscustomobject]@{ SizingMode = 'unknown' }) { "[$(Get-ALFPlanSizingChoice $plan)]" }
+Assert (($choices -join ',') -ceq '[Starter],[],[],[Crazy],[Fasttrack],[Starter]') 'Plans saved before 2.2.00 use the starter template; a blank choice means none chosen yet.'
+
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'ALFHostSizing.ps1')
+$shipped = Read-ALFSizingPresets (Join-Path (Split-Path $PSScriptRoot -Parent) 'SizingPresets.json')
+Assert ($shipped.Warnings.Count -eq 0 -and $shipped.Presets.Fasttrack.Count -eq 11 -and $shipped.Presets.Starter.Count -eq 11) 'The shipped SizingPresets.json has usable fasttrack and starter values.'
+$presetFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-SizingPresets-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    $none = Read-ALFSizingPresets $presetFile
+    Assert ($none.Warnings.Count -eq 0 -and @($fast.Keys | Where-Object { $none.Presets.Fasttrack[$_] -cne $fast[$_] -or $none.Presets.Starter[$_] -cne $fast[$_] }).Count -eq 0) 'Without SizingPresets.json both options use the built-in values.'
+    $threeNodes = Get-ALFFasttrackSizing
+    $threeNodes.HostVMSize = 'Standard_E32s_v5'; $threeNodes.HostAvailableVcpus = '32'; $threeNodes.HostMemoryGB = '256'; $threeNodes.NodeCount = '3'; $threeNodes.NodeMemoryGB = '48'
+    Assert ((Test-ALFSizingPreset $threeNodes) -eq '') 'A 3-node E32s_v5 sizing can be recorded.'
+    Write-ALFSizingPresets $presetFile @{ Fasttrack = $threeNodes; Starter = (Get-ALFFasttrackSizing) }
+    $bytes = [IO.File]::ReadAllBytes($presetFile)
+    $read = Read-ALFSizingPresets $presetFile
+    Assert ($read.Warnings.Count -eq 0 -and @($threeNodes.Keys | Where-Object { $read.Presets.Fasttrack[$_] -cne $threeNodes[$_] }).Count -eq 0 -and $bytes[0] -eq 0xEF -and -not ([Text.Encoding]::UTF8.GetString($bytes) -match '(?<!\r)\n')) 'Recorded values read back the same; the file is UTF-8 with CRLF like LabValues.json.'
+    Assert ((Format-ALFSizingPreset $read.Presets.Fasttrack) -ceq 'Standard_E32s_v5, 32 vCPUs, 256 GB RAM (16 GB reserved); DC 2 vCPUs/2 GB; admin station 2 vCPUs/4 GB; 3 nodes at 12 vCPUs/48 GB each') 'The recorded values are described in one line for tooltips and questions.'
+    Set-Content -LiteralPath $presetFile -Value '{ "Fasttrack": { "NodeMemoryGB": 32 }, "Starter": { "HostMemoryGB": "64" } }'
+    $partial = Read-ALFSizingPresets $presetFile
+    Assert ($partial.Presets.Fasttrack.NodeMemoryGB -ceq '32' -and $partial.Presets.Fasttrack.HostVMSize -eq 'Standard_D48als_v7' -and $partial.Presets.Starter.HostMemoryGB -eq '96' -and $partial.Warnings.Count -eq 1 -and $partial.Warnings[0] -match 'Starter values .* not used') 'A value left out (or typed as a number) works; an option that fails the starter checks falls back to the built-in values with a warning.'
+    $refreshedOnly = Get-ALFFasttrackSizing; $refreshedOnly.HostVMSize = 'Standard_D96als_v7'
+    Assert ((Test-ALFSizingPreset $refreshedOnly) -match 'not a built-in size') 'Only sizes known offline can be recorded, so a locked fasttrack plan never needs an Azure refresh.'
+    $onPremises = Get-ALFFasttrackSizing; $onPremises.HostVMSize = 'Custom (on-premises)'; $onPremises.HostAvailableVcpus = '64'; $onPremises.HostMemoryGB = '256'
+    Assert ((Test-ALFSizingPreset $onPremises) -eq '') 'Custom (on-premises) can be recorded.'
+    $belowMinimum = Get-ALFFasttrackSizing; $belowMinimum.NodeVcpus = '8'
+    Assert ((Test-ALFSizingPreset $belowMinimum) -match 'at least 12') 'Sizing below the lab minimums (Let''s get crazy!! values) is not recorded.'
+    Set-Content -LiteralPath $presetFile -Value '{ broken'
+    $broken = Read-ALFSizingPresets $presetFile
+    Assert ($broken.Warnings.Count -eq 1 -and $broken.Presets.Starter.NodeCount -eq '2') 'A damaged SizingPresets.json is reported and the built-in values are used.'
+}
+finally { Remove-Item -LiteralPath $presetFile -ErrorAction SilentlyContinue }
 Write-Output "PASS: $script:Passed guest-sizing checks; no provisioning."

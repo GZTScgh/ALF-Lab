@@ -1,4 +1,4 @@
 @echo off
-rem Version: ALF Lab Builder 2.1.13
+rem Version: ALF Lab Builder 2.2.00
 powershell.exe -NoProfile -STA -File "%~dp0ALFGuestConsole.ps1" -Role Admin
 if errorlevel 1 pause

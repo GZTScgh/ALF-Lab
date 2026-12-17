@@ -40,7 +40,18 @@ foreach ($count in '', '0', '-2', '2.5', '50', '9999999999999999999999') {
 }
 Assert ((Test-ALFHostSizing $sku.name '20' $null) -eq 48) 'Default 20 must validate without live metadata using the documented maximum.'
 Assert ((Get-ALFHostSizingWarning $sku.name '20' $null) -match 'unverified') 'Offline requests must include an Azure support warning.'
-Assert-Throws { Test-ALFHostSizing 'Standard_E16s_v5' '20' $null } 'Do not guess maximums for unknown sizes.'
+Assert-Throws { Test-ALFHostSizing 'Standard_E64s_v5' '20' $null } 'Do not guess maximums for unknown sizes.'
+Assert ((Test-ALFHostSizing 'Standard_E16s_v5' '16' $null) -eq 16 -and (Test-ALFHostSizing 'Standard_D48s_v6' '20' $null) -eq 48) 'Built-in Intel sizes validate offline with their documented maximum.'
+Assert-Throws { Test-ALFHostSizing 'Standard_E16s_v5' '20' $null } 'A built-in 16-vCPU size rejects the default 20 available vCPUs.'
+Assert ((Get-ALFHostSizingWarning 'Standard_E32s_v5' '20' $null) -match 'documented 32-vCPU maximum') 'Built-in sizes still warn that Azure has not confirmed them.'
+Assert-Throws { Test-ALFHostSizing 'standard_e16s_v5' '16' $null } 'Built-in sizes match exactly, like Azure metadata.'
+$known = Get-ALFKnownHostSizes
+$intel = @($known.Keys | Where-Object { $_ -ne 'Standard_D48als_v7' })
+Assert ($intel.Count -eq 27 -and -not @($intel | Where-Object { $_ -notmatch '^Standard_[DE]\d+(l|b)?s_v[4-7]$' -or $known[$_].Vcpus -lt 16 -or $known[$_].Vcpus -gt 48 -or $known[$_].MemoryGB -lt 96 -or $known[$_].MemoryGB -gt 256 })) 'Built-in Intel sizes have 16-48 vCPUs, 96-256 GiB and no temp disk (no "d").'
+$builtIn = @(Get-ALFHostSizeChoices 'Standard_D48als_v7' @())
+Assert ($builtIn[0] -eq 'Standard_D48als_v7' -and $builtIn[1] -eq $customSize -and $builtIn.Count -eq 29 -and $builtIn -contains 'Standard_E32bs_v6') 'The size list shows the default, Custom and every built-in size without an Azure refresh.'
+$refreshed = @(Get-ALFHostSizeChoices 'Standard_D48als_v7' @([pscustomobject]@{ name = 'Standard_D32s_v5' }, [pscustomobject]@{ name = 'Standard_D96als_v7' }))
+Assert ($refreshed.Count -eq 30 -and @($refreshed | Where-Object { $_ -eq 'Standard_D32s_v5' }).Count -eq 1) 'Refreshed sizes are added to the built-in list without duplicates.'
 Assert-Throws { Test-ALFHostSizing $sku.name '50' $null } 'Offline default requests still reject counts above 48.'
 Assert-Throws { Test-ALFHostSizing 'Standard_E16s_v5' '20' $sku } 'Metadata from another SKU must not be accepted.'
 $noConstraints = $sku | ConvertTo-Json -Depth 5 | ConvertFrom-Json
@@ -74,7 +85,8 @@ $fn = $planningAst.FindAll({ param($n) $n -is [Management.Automation.Language.Fu
 $items = @(
     [pscustomobject]@{ Key = 'HostVMSize'; Value = $sku.name; Status = ''; Hint = '' },
     [pscustomobject]@{ Key = 'HostAvailableVcpus'; Value = '20'; Status = ''; Hint = '' },
-    [pscustomobject]@{ Key = 'SubscriptionId'; Value = '11111111-1111-1111-1111-111111111111' }
+    [pscustomobject]@{ Key = 'SubscriptionId'; Value = '11111111-1111-1111-1111-111111111111' },
+    [pscustomobject]@{ Key = 'ArcRegion'; Value = 'southcentralus' }
 )
 $script:HostSkus = @(); $script:HostSkuContext = ''
 Assert (Update-HostSizingStatus) 'Planning must allow 20 when there has been no Azure refresh.'
@@ -84,6 +96,10 @@ Assert (Update-HostSizingStatus) 'Planning must allow 20 when reduced-count meta
 $items[1].Value = '50'
 Assert (-not (Update-HostSizingStatus)) 'Planning must still reject counts over the maximum.'
 $items[1].Value = '20'
+$items[3].Value = 'eastus'
+Assert ((Update-HostSizingStatus) -and $items[1].Hint -match 'unverified') 'Sizes read for another region are not reused after the plan''s Region changes.'
+$items[3].Value = 'southcentralus'
+Assert ((Update-HostSizingStatus) -and $items[1].Hint -notmatch 'unverified') 'Sizes read for the plan''s Region are used.'
 $items[2].Value = '22222222-2222-2222-2222-222222222222'
 Assert (Update-HostSizingStatus) 'Changed subscription must use offline default validation without blocking 20.'
 Assert ($items[1].Hint -match 'unverified') 'Changed subscription must not reuse verified metadata from another subscription.'
@@ -135,6 +151,13 @@ Assert ($plan.ClusterIdentifier -eq '2778' -and ($plan.Values | Where-Object Key
 Initialize-ALFHostSizingPlan $plan
 Assert (@($plan.Values | Where-Object Key -eq 'HostVMSize').Count -eq 1 -and ($plan.Values | Where-Object Key -eq 'HostAvailableVcpus').Value -eq '24') 'Repeated migration must preserve selected values and not duplicate rows.'
 Assert (($plan.Values | Where-Object Key -eq 'CliCreateHostVM').Command.Contains('--v-cpus-available {{HostAvailableVcpus}}')) 'Legacy CLI commands must use selected counts.'
+$oldRegionCli = [pscustomobject]@{ Key = 'CliCreateHostVM'; Command = 'az vm create --name "{{HostVMName}}" --location southcentralus --size "{{HostVMSize}}"'; Description = 'Uses this plan. Region is fixed to southcentralus and size/available vCPUs to the section 2 selections. Default request.' }
+$regionPlan = [pscustomobject]@{ Values = @([pscustomobject]@{ Key = 'HostVMName'; Group = '2. Host'; Value = 'LABHOST2778-vm' }, $oldRegionCli) }
+Initialize-ALFHostSizingPlan $regionPlan
+Initialize-ALFHostSizingPlan $regionPlan
+Assert ($oldRegionCli.Command -ceq 'az vm create --name "{{HostVMName}}" --location "{{ArcRegion}}" --size "{{HostVMSize}}"' -and $oldRegionCli.Description -match "plan's Region \(section 5\)" -and $oldRegionCli.Description -notmatch 'southcentralus') 'Plans saved with the fixed southcentralus host command create the host in the plan''s Region.'
+$exampleCli = @((Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'LabValues.example.json') -Raw | ConvertFrom-Json).Values) | Where-Object Key -eq 'CliCreateHostVM'
+Assert ($exampleCli.Command.Contains('--location "{{ArcRegion}}"') -and $exampleCli.Command -notmatch 'southcentralus') 'New plans create the host in the plan''s Region.'
 ($plan.Values | Where-Object Key -eq 'HostVMSize').Value = $customSize
 Initialize-ALFHostSizingPlan $plan
 $sizeRow = $plan.Values | Where-Object Key -eq 'HostVMSize'
@@ -151,4 +174,51 @@ $cpuPlan = [pscustomobject]@{ Values = @(
 Initialize-ALFHostSizingPlan $cpuPlan
 Initialize-ALFHostSizingPlan $cpuPlan
 Assert ($oldCpu.Label -ceq $exampleCpu.Label -and $oldCpu.Description -ceq $exampleCpu.Description -and $oldCpu.Hint -ceq $exampleCpu.Hint -and $oldCpu.Value -eq '16') 'Plans saved with the old 20-vCPU minimum get the 12-minimum wording of new plans and keep their value.'
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'ALFGuestSizing.ps1')
+$intelPlan = @{
+    HostVMSize='Standard_E32s_v5'; HostAvailableVcpus='32'; HostMemoryGB='96'; HostMemoryReserveGB='16'
+    DCVcpus='2'; DCMemoryGB='2'; AdminVcpus='2'; AdminMemoryGB='4'; NodeVcpus='12'; NodeMemoryGB='36'
+}
+Assert-Throws { Test-ALFLabSizing $intelPlan } 'A built-in size''s documented RAM is enforced without an Azure refresh.'
+$intelPlan.HostMemoryGB = '256'
+Assert ((Test-ALFLabSizing $intelPlan).Warning -notmatch 'unverified') 'A built-in size''s RAM counts as documented, not unverified.'
+
+$e32 = Get-ALFHostSizeSpec 'Standard_E32s_v5' $null
+Assert ($e32.Vcpus -eq 32 -and $e32.MemoryGB -eq 256 -and $null -eq (Get-ALFHostSizeSpec $customSize $null) -and $null -eq (Get-ALFHostSizeSpec 'Standard_E64s_v5' $null)) 'A built-in size gives its vCPUs and RAM; Custom and unknown sizes give nothing.'
+$d96 = $sku | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+$d96.name = 'Standard_D96als_v7'
+($d96.capabilities | Where-Object name -eq 'vCPUs').value = '96'
+($d96.capabilities | Where-Object name -eq 'MemoryGB').value = '192'
+$d96Spec = Get-ALFHostSizeSpec 'Standard_D96als_v7' $d96
+Assert ($d96Spec.Vcpus -eq 96 -and $d96Spec.MemoryGB -eq 192) 'Refreshed Azure metadata gives the vCPUs and RAM of a size that is not built in.'
+($d96.capabilities | Where-Object name -eq 'MemoryGB').value = '191.5'
+Assert ($null -eq (Get-ALFHostSizeSpec 'Standard_D96als_v7' $d96)) 'RAM that is not a whole number of GB is not filled in.'
+
+$guidedFn = $planningAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-GuidedHostSize' }, $true)[0]
+. ([scriptblock]::Create($guidedFn.Extent.Text))
+function Write-Log([string]$Text) { $script:GuidedLog += @($Text) }
+function New-GuidedItems([string]$Size, [string]$Memory, [string]$Cpus) {
+    @([pscustomobject]@{ Key = 'HostVMSize'; Value = $Size }, [pscustomobject]@{ Key = 'HostMemoryGB'; Value = $Memory },
+      [pscustomobject]@{ Key = 'HostAvailableVcpus'; Value = $Cpus }, [pscustomobject]@{ Key = 'SubscriptionId'; Value = '11111111-1111-1111-1111-111111111111' },
+      [pscustomobject]@{ Key = 'ArcRegion'; Value = 'southcentralus' })
+}
+function Get-GuidedValue([string]$Key) { ($items | Where-Object Key -eq $Key).Value }
+$script:HostSkus = @(); $script:HostSkuContext = ''; $script:SizingMode = 'Starter'; $script:GuidedLog = @()
+$items = New-GuidedItems 'Standard_E32s_v5' '96' '48'
+Set-GuidedHostSize
+Assert ((Get-GuidedValue 'HostMemoryGB') -eq '256' -and (Get-GuidedValue 'HostAvailableVcpus') -eq '32' -and $script:GuidedLog.Count -eq 2) 'Starter template: picking E32s_v5 fills in 256 GB RAM and caps Available vCPUs at 32, and logs both.'
+$items = New-GuidedItems 'Standard_E32s_v5' '96' '20'
+Set-GuidedHostSize
+Assert ((Get-GuidedValue 'HostMemoryGB') -eq '256' -and (Get-GuidedValue 'HostAvailableVcpus') -eq '20') 'Available vCPUs within the size''s maximum are kept.'
+$script:HostSkus = @($d96); $script:HostSkuContext = '11111111-1111-1111-1111-111111111111|southcentralus'
+($d96.capabilities | Where-Object name -eq 'MemoryGB').value = '192'
+$items = New-GuidedItems 'Standard_D96als_v7' '96' '20'
+Set-GuidedHostSize
+Assert ((Get-GuidedValue 'HostMemoryGB') -eq '192') 'Refreshed sizes fill in their RAM too.'
+foreach ($case in @(@{ Mode = 'Crazy'; Size = 'Standard_E32s_v5' }, @{ Mode = 'Fasttrack'; Size = 'Standard_E32s_v5' }, @{ Mode = 'Starter'; Size = $customSize }, @{ Mode = 'Starter'; Size = 'Standard_E64s_v5' })) {
+    $script:SizingMode = $case.Mode
+    $items = New-GuidedItems $case.Size '96' '48'
+    Set-GuidedHostSize
+    Assert ((Get-GuidedValue 'HostMemoryGB') -eq '96' -and (Get-GuidedValue 'HostAvailableVcpus') -eq '48') "Nothing is filled in for $($case.Size) with the $($case.Mode) option."
+}
 Write-Output "PASS: $script:Passed host-sizing checks; mocked Azure metadata, no provisioning."

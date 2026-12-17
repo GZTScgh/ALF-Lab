@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.00   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 11.Host-PrepareNodes.ps1
 # Prepares every node from the host, after the Azure Local OS is installed on them:
 #   A. Renames the NICs inside each node to match Hyper-V (1-MGMTCOMP1, 2-MGMTCOMP2, ...)
@@ -32,7 +32,8 @@ $AdapterNames = @("1-MGMTCOMP1", "2-MGMTCOMP2", "3-STORAGE1", "4-STORAGE2")
 #Files
 $ScriptFolder   = "C:\ISO"                       #where the lab scripts are on the host
 $Template       = "C:\ISO\12.Node-Configure.ps1" #the per-node template (has __NODENAME__ / __NODEIP__)
-$CommonFiles    = @("14.Node-ArcRegister.ps1", "ALFGuestConsole.ps1", "ALFGuestStepRunner.ps1", "ALFGuestStatus.ps1", "ALFGuestDisplay.ps1", "Launch-ALFNodeConsole.cmd", "AzureLocal-DeploymentTroubleshooter.ps1")   #shared scripts, guest console and the read-only deployment troubleshooter
+$CommonFiles    = @("14.Node-ArcRegister.ps1", "ALFGuestConsole.ps1", "ALFGuestStepRunner.ps1", "ALFGuestStatus.ps1", "ALFGuestDisplay.ps1", "Launch-ALFNodeConsole.cmd")   #shared scripts and the guest console
+$RetiredFiles   = @("AzureLocal-DeploymentTroubleshooter.ps1")   #delivered by releases before 2.2.00; removed from each node
 $ExtraFolder    = "C:\ISO\NodeFiles"             #OPTIONAL: anything you drop in here goes to every node too
 $GeneratedRoot  = "C:\ISO\Generated"             #host copy of each node's filled-in files (for reference)
 $GuestFolder    = "C:\ISO"                       #where files land INSIDE each node
@@ -164,6 +165,17 @@ foreach ($Node in $Nodes) {
         }
 
         Test-ALFNodeCopyList $CopyList
+
+        #Remove files older releases delivered and this release no longer uses (before copying,
+        #so an extra file of the same name from NodeFiles is never deleted).
+        $removed = @(Invoke-Command -VMName $NodeName -Credential $cred -ErrorAction Stop -ScriptBlock {
+            param($Paths)
+            foreach ($path in $Paths) {
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop; $path }
+            }
+        } -ArgumentList (,@($RetiredFiles | ForEach-Object { Join-Path $GuestFolder $_ } | Where-Object { $_ -notin $CopyList.Dest })))
+        foreach ($path in $removed) { Write-Host "    Removed retired file $path" -ForegroundColor Yellow }
+
         $manifest = @($CopyList | ForEach-Object {
             [pscustomobject]@{ Name = (Split-Path $_.Dest -Leaf); Dest = $_.Dest; Hash = (Get-FileHash -LiteralPath $_.Source -Algorithm SHA256).Hash }
         })

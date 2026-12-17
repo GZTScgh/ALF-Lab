@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.00   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.1.13"
+$ALFVersion = "2.2.00"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -108,7 +108,7 @@ $Tasks = @(
         Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node." }
     [pscustomobject]@{ Id = "Prepare";  Kind = "Script";   Script = "11.Host-PrepareNodes.ps1"; Args = ""; Needs = @("Nodes")
         Title = "Prepare the nodes"
-        Text  = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1, Launch-ALFNodeConsole.cmd and AzureLocal-DeploymentTroubleshooter.ps1. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)." }
+        Text  = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)." }
 )
 
 
@@ -350,7 +350,7 @@ function Set-HostNodeNames([string[]]$Names) {
     }
     $capacity = Get-NodeIPCapacity
     if ($null -ne $capacity -and $capacity -lt $Names.Count) {
-        throw "The planned node IP range $NodeIPStart - $NodeIPEnd holds only $capacity addresses, not enough for $($Names.Count) nodes. Widen the range in the Planning Console (6. Nodes) and roll out the scripts again, or choose fewer nodes."
+        throw "The planned node IP range $NodeIPStart - $NodeIPEnd holds only $capacity addresses, not enough for $($Names.Count) nodes. Widen the range in the Planning Console (7. Nodes) and roll out the scripts again, or choose fewer nodes."
     }
     Save-ALFNodeNames $NodeSettingsFile $Names
     $script:NodeNames = @($Names)
@@ -359,7 +359,7 @@ function Set-HostNodeNames([string[]]$Names) {
     (Get-Task 'Nodes').Text = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node."
     $script:Rows['Nodes'].desc.Text = (Get-Task 'Nodes').Text
     $prepare = Get-Task 'Prepare'
-    $prepare.Text = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1, Launch-ALFNodeConsole.cmd and AzureLocal-DeploymentTroubleshooter.ps1. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)."
+    $prepare.Text = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)."
     $script:Rows['Prepare'].desc.Text = $prepare.Text
 }
 

@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.1.13
+# Version: ALF Lab Builder 2.2.00
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.1.13'
+$ALFVersion = '2.2.00'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -132,18 +132,6 @@ function Remove-GuestTargetVersion {
         [Windows.MessageBox]::Show($window, $message, 'Target version', 'OK', 'Warning') | Out-Null
     }
     Refresh-GuestStatus
-}
-function Start-GuestTroubleshooter {
-    $path = Join-Path $Here 'AzureLocal-DeploymentTroubleshooter.ps1'
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        Write-GuestLog 'AzureLocal-DeploymentTroubleshooter.ps1 is not in this folder. Run step 10 (Prepare the nodes) again in the Host Console to deliver it.'
-        return
-    }
-    try {
-        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$path`"" -WorkingDirectory $Here -ErrorAction Stop
-        Write-GuestLog 'Opened the deployment troubleshooter in its own window. Its checks are read-only and run on this node only.'
-    }
-    catch { Write-GuestLog "Could not open the deployment troubleshooter: $($_.Exception.Message)" }
 }
 function Start-GuestDeploymentTroubleshooter {
     $path = Join-Path $Here 'ALFDeploymentTroubleshooter.ps1'
@@ -533,8 +521,6 @@ $next = @{
       <WrapPanel Grid.Row="1" Margin="0,0,0,8">
         <Button Name="btnRefresh" Content="Refresh status" Width="150" Margin="0,0,8,0"/>
         <Button Name="btnFolder" Content="Open scripts folder" Width="175" Margin="0,0,8,0"/>
-        <Button Name="btnTroubleshooter" Content="Deployment troubleshooter" Width="215" Margin="0,0,8,0" Visibility="Collapsed"
-                ToolTip="Open the read-only Azure Local deployment troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) in its own window. It only runs checks on this node."/>
         <Button Name="btnDisplay" Content="1600 x 900 display" Width="165" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
                 ToolTip="Set this desktop to 1600 x 900 when supported. The button turns blue while the desktop is 1600 x 900."/>
         <Button Name="btnDisplay1080" Content="1920 x 1080 display" Width="175" Margin="0,0,8,0" Style="{StaticResource DisplayChoice}"
@@ -660,7 +646,8 @@ $ui.txtTitle.Text = $window.Title
 $ui.txtVersion.Text = "v$ALFVersion"
 $ui.txtMachine.Text = "$env:COMPUTERNAME | $roleTitle | Scripts: $Here"
 $ui.txtNext.Text = $next
-if ($Role -eq 'Node') { $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnDisplay1080.Visibility = 'Collapsed'; $ui.btnDisplayTimeout.Visibility = 'Collapsed'; $ui.btnTroubleshooter.Visibility = 'Visible' }
+#Azure Local nodes have no desktop: no File Explorer for the scripts folder, no display settings.
+if ($Role -eq 'Node') { $ui.btnFolder.Visibility = 'Collapsed'; $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnDisplay1080.Visibility = 'Collapsed'; $ui.btnDisplayTimeout.Visibility = 'Collapsed' }
 $count = 0
 foreach ($task in $Tasks) {
     $count++
@@ -707,7 +694,6 @@ $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" }
 $ui.btnDisplay.Add_Click({ Set-GuestConsoleDisplay 1600 900 $true })
 $ui.btnDisplay1080.Add_Click({ Set-GuestConsoleDisplay 1920 1080 $true })
 $ui.btnDisplayTimeout.Add_Click({ Set-GuestDisplayTimeout $true })
-$ui.btnTroubleshooter.Add_Click({ Start-GuestTroubleshooter })
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(10)
 $timer.Add_Tick({ Refresh-GuestStatus })
