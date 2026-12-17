@@ -190,11 +190,14 @@ try {
         @{ Source = 'host-runner'; Dest = 'C:\ISO\ALFGuestStepRunner.ps1' },
         @{ Source = 'host-status'; Dest = 'C:\ISO\ALFGuestStatus.ps1' },
         @{ Source = 'host-display'; Dest = 'C:\ISO\ALFGuestDisplay.ps1' },
-        @{ Source = 'host-launcher'; Dest = 'C:\ISO\Launch-ALFNodeConsole.cmd' },
-        @{ Source = 'host-troubleshooter'; Dest = 'C:\ISO\AzureLocal-DeploymentTroubleshooter.ps1' }
+        @{ Source = 'host-launcher'; Dest = 'C:\ISO\Launch-ALFNodeConsole.cmd' }
     )
     Test-ALFNodeCopyList $normalCopies
-    Assert $true 'The normal eight-file delivery must not fail when there are zero extras.'
+    Assert $true 'The normal seven-file delivery must not fail when there are zero extras.'
+    $fileListCode = @($prepareAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$CommonFiles', '$RetiredFiles' })
+    . ([scriptblock]::Create(($fileListCode | ForEach-Object { $_.Extent.Text }) -join "`n"))
+    Assert ($fileListCode.Count -eq 2 -and $CommonFiles -notcontains 'AzureLocal-DeploymentTroubleshooter.ps1' -and $RetiredFiles -contains 'AzureLocal-DeploymentTroubleshooter.ps1') 'Step 10 no longer delivers the node troubleshooter and removes the copy older releases left.'
+    Assert ($prepare.IndexOf('Remove-Item -LiteralPath $path') -gt 0 -and $prepare.IndexOf('Remove-Item -LiteralPath $path') -lt $prepare.IndexOf('Copy-VMFile -Name') -and $prepare.Contains('-notin $CopyList.Dest')) 'Retired files are removed before copying and never when a delivered file has the same path.'
     Test-ALFNodeCopyList @($normalCopies + @{ Source = 'extra-readme'; Dest = 'C:\ISO\notes.txt' })
     Assert $true 'An extra file with a unique destination must be allowed.'
     $collisionMessage = ''
@@ -205,7 +208,7 @@ try {
     $deliverySources = Join-Path $fixtureRoot 'delivery-sources'
     $deliveryNode = Join-Path $fixtureRoot 'delivery-node'
     $null = New-Item -Path $deliverySources, $deliveryNode -ItemType Directory
-    foreach ($name in '11.Host-PrepareNodes.ps1', '12.Node-Configure.ps1', '14.Node-ArcRegister.ps1', 'ALFGuestConsole.ps1', 'ALFGuestStepRunner.ps1', 'ALFGuestStatus.ps1', 'ALFGuestDisplay.ps1', 'Launch-ALFNodeConsole.cmd', 'AzureLocal-DeploymentTroubleshooter.ps1') {
+    foreach ($name in '11.Host-PrepareNodes.ps1', '12.Node-Configure.ps1', '14.Node-ArcRegister.ps1', 'ALFGuestConsole.ps1', 'ALFGuestStepRunner.ps1', 'ALFGuestStatus.ps1', 'ALFGuestDisplay.ps1', 'Launch-ALFNodeConsole.cmd') {
         Set-Content -LiteralPath (Join-Path $deliverySources $name) -Value 'fixture only'
     }
     Copy-Item -LiteralPath (Join-Path $deliverySources '12.Node-Configure.ps1') -Destination $deliveryNode

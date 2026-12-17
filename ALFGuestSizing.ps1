@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.1.13
+﻿# Version: ALF Lab Builder 2.2.01
 # Shared planning and creation checks for the four nested guests.
 function Get-ALFGuestSizingFields {
     @(
@@ -13,10 +13,33 @@ function Get-ALFGuestSizingFields {
     )
 }
 
+#Sizing options, chosen with the three buttons at the top of the Planning Console:
+#  Fasttrack = Azure Local fasttrack: recorded values, locked.
+#  Starter   = Azure Local starter template: recorded values, editable, with the lab minimums and recommendations
+#              (plans saved before 2.2.00).
+#  Crazy     = Let's get crazy!!: no lab minimums, recommendations or SKU RAM match. Guests must still fit the SuperHost.
+#The Planning Console records the fasttrack and starter values in SizingPresets.json; the scripts only need the option.
+function Get-ALFSizingModes { @('Fasttrack', 'Starter', 'Crazy') }
+
+#A blank (no option chosen yet in the Planning Console), unknown or unfilled ({{SizingMode}}) option is Starter.
+function Get-ALFSizingMode([string]$Mode) {
+    foreach ($known in Get-ALFSizingModes) { if ($known -ieq "$Mode".Trim()) { return $known } }
+    return 'Starter'
+}
+
+#The built-in fasttrack and starter template values (used when SizingPresets.json has none):
+#Standard_D48als_v7 with 20 vCPUs and 96 GB, and every guest at its default.
+function Get-ALFFasttrackSizing {
+    $values = [ordered]@{ HostVMSize = 'Standard_D48als_v7'; HostAvailableVcpus = '20' }
+    foreach ($field in Get-ALFGuestSizingFields) { $values[$field.Key] = $field.Default }
+    $values['NodeCount'] = '2'
+    return $values
+}
+
 function Get-ALFNodeCountRow([string]$Group) {
     [pscustomobject]@{
         Key='NodeCount'; Group=$Group; Label='Number of Azure Local nodes (2-16)'; Value='2'
-        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2113Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
+        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2201Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
         Example='2'; Pattern='^([2-9]|1[0-6])$'
         Hint='2 to 16. Budgets node RAM/vCPU on the SuperHost; Host Console step 9 can still change it.'
         UsedIn='ALFGuestSizing.ps1, 00, 04dc, 04adm, 10, 11, ALFHostConsole.ps1'
@@ -88,14 +111,16 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
         $NodeCount = [int]$plannedCount
     }
     if ($NodeCount -lt 2 -or $NodeCount -gt 16) { throw "The lab needs 2 to 16 Azure Local nodes, not $NodeCount." }
+    $crazy = (Get-ALFSizingMode ([string]$Values['SizingMode'])) -eq 'Crazy'
     $numbers = @{}
-    #12 is the floor (a node needs 12 vCPUs); 20 is recommended, and 12-19 only warns.
+    #12 is the floor (a node needs 12 vCPUs); 20 is recommended, and 12-19 only warns. Crazy drops every minimum to 1.
     $fields = @(@{Key='HostAvailableVcpus'; Label='SuperHost available vCPUs'; Minimum=12}) + @(Get-ALFGuestSizingFields)
     foreach ($field in $fields) {
         $text = [string]$Values[$field.Key]
         $number = 0
-        if ($text -notmatch '^[1-9][0-9]*$' -or -not [int]::TryParse($text, [ref]$number) -or $number -lt $field.Minimum) {
-            $exception = [ArgumentException]::new("$($field.Label) must be a whole number of at least $($field.Minimum).")
+        $minimum = if ($crazy) { 1 } else { $field.Minimum }
+        if ($text -notmatch '^[1-9][0-9]*$' -or -not [int]::TryParse($text, [ref]$number) -or $number -lt $minimum) {
+            $exception = [ArgumentException]::new("$($field.Label) must be a whole number of at least $minimum.")
             $exception.Data['Field'] = $field.Key
             throw $exception
         }
@@ -111,8 +136,9 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
             throw 'Azure returned invalid RAM metadata for the selected SKU.'
         }
     }
-    elseif ($Values['HostVMSize'] -ceq 'Standard_D48als_v7') { $knownMemory = 96 }
-    if ($knownMemory -gt 0 -and $numbers.HostMemoryGB -ne $knownMemory) {
+    elseif (Get-Command Get-ALFKnownHostSize -ErrorAction SilentlyContinue) { $knownMemory = [decimal](Get-ALFKnownHostSize $Values['HostVMSize']).MemoryGB }
+    elseif ($Values['HostVMSize'] -ceq 'Standard_D48als_v7') { $knownMemory = 96 }   #ALFHostSizing.ps1 not loaded (host-side VM scripts)
+    if (-not $crazy -and $knownMemory -gt 0 -and $numbers.HostMemoryGB -ne $knownMemory) {
         $exception = [ArgumentException]::new("$($Values['HostVMSize']) has $knownMemory GB RAM, not $($numbers.HostMemoryGB). Choose a larger SKU or correct SuperHost RAM; the RAM field cannot resize an Azure SKU.")
         $exception.Data['Field'] = 'HostMemoryGB'
         throw $exception
@@ -133,18 +159,20 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
         throw $exception
     }
     [long]$guestCpus = [long]$numbers.DCVcpus + $numbers.AdminVcpus + [long]$NodeCount * $numbers.NodeVcpus
-    $warning = if ($numbers.HostAvailableVcpus -lt 20) {
+    $warning = if ($crazy) {
+        "No guardrails (Let's get crazy!!): the lab minimums, recommendations and SKU RAM match are off. Guests must still fit the SuperHost RAM and vCPUs."
+    } elseif ($numbers.HostAvailableVcpus -lt 20) {
         "$($numbers.HostAvailableVcpus) SuperHost vCPUs is below the recommended 20 (minimum 12). The lab can run for testing, but expect slower deployment, updates and validation."
     } else { '' }
     if ($guestCpus -gt $numbers.HostAvailableVcpus) {
         $warning += " $guestCpus guest vCPUs share $($numbers.HostAvailableVcpus) SuperHost vCPUs. This lab uses CPU overcommit; concurrent CPU-heavy workloads may compete. Guest allocations do not increase the host's available CPU count."
     }
     #LEARN: Microsoft documents 32 GB RAM per machine as the Azure Local minimum; the lab recommends 36 GB per node VM.
-    if ($numbers.NodeMemoryGB -lt 36) {
+    if (-not $crazy -and $numbers.NodeMemoryGB -lt 36) {
         $belowMicrosoft = if ($numbers.NodeMemoryGB -lt 32) { ' That is also under the 32 GB per machine Microsoft documents as the Azure Local minimum.' } else { '' }
         $warning += " $($numbers.NodeMemoryGB) GB node RAM is below the recommended 36 GB.$belowMicrosoft The lab can be built for testing, but Azure Local deployment and updates may be slow or fail."
     }
-    if ($knownMemory -eq 0 -and -not $onPremises) { $warning += ' Selected SKU RAM is unverified; the budget uses your declared SuperHost RAM. Actual host capacity is checked before guest creation.' }
+    if (-not $crazy -and $knownMemory -eq 0 -and -not $onPremises) { $warning += ' Selected SKU RAM is unverified; the budget uses your declared SuperHost RAM. Actual host capacity is checked before guest creation.' }
     return [pscustomobject]@{
         GuestMemoryGB=$guestMemory; AllocatableMemoryGB=$memoryBudget
         RemainingHostMemoryGB=([long]$numbers.HostMemoryGB - $guestMemory)
@@ -160,6 +188,7 @@ function Get-ALFPlannedGuestSizing {
         DCVcpus='{{DCVcpus}}'; DCMemoryGB='{{DCMemoryGB}}'
         AdminVcpus='{{AdminVcpus}}'; AdminMemoryGB='{{AdminMemoryGB}}'
         NodeVcpus='{{NodeVcpus}}'; NodeMemoryGB='{{NodeMemoryGB}}'; NodeCount='{{NodeCount}}'
+        SizingMode='{{SizingMode}}'
     }
     if (@($values.Values | Where-Object { $_ -match '\{\{' }).Count) {
         throw 'Guest sizing has unfilled placeholders. Save planning values and roll out the complete release before creating VMs.'
@@ -171,8 +200,12 @@ function Assert-ALFGuestSizingHost($Values, $Budget) {
     $hostInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
     $actualCpus = [int]$hostInfo.NumberOfLogicalProcessors
     $actualMemoryGB = $hostInfo.TotalPhysicalMemory / 1GB
-    if ($actualCpus -lt 12 -or $actualCpus -lt [int]$Values.HostAvailableVcpus) {
-        throw "This SuperHost exposes $actualCpus vCPUs, fewer than the planned $($Values.HostAvailableVcpus) (lab minimum 12, recommended 20). Correct the host sizing before creating guests."
+    #Let's get crazy!! drops the 12-vCPU lab minimum; the host must still have the planned vCPUs and RAM.
+    $crazy = (Get-ALFSizingMode ([string]$Values.SizingMode)) -eq 'Crazy'
+    $minimumCpus = if ($crazy) { 1 } else { 12 }
+    if ($actualCpus -lt $minimumCpus -or $actualCpus -lt [int]$Values.HostAvailableVcpus) {
+        $limits = if ($crazy) { 'no lab minimum (Let''s get crazy!!)' } else { 'lab minimum 12, recommended 20' }
+        throw "This SuperHost exposes $actualCpus vCPUs, fewer than the planned $($Values.HostAvailableVcpus) ($limits). Correct the host sizing before creating guests."
     }
     # Firmware/OS accounting can report slightly less than the installed memory.
     if ([math]::Ceiling($actualMemoryGB) -lt [int]$Values.HostMemoryGB -or $Budget.GuestMemoryGB + $Budget.HostReserveGB -gt $actualMemoryGB) {

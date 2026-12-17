@@ -145,7 +145,11 @@ Assert ($configureText.IndexOf('Remove-StoragePool') -gt $configureText.IndexOf(
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
-Assert ($source.Contains('if ($Role -eq ''Node'') { $ui.btnDisplay.Visibility')) 'Display option is hidden on nodes.'
+$nodeButtons = [regex]::Match($source, "(?m)^if \(\`$Role -eq 'Node'\) \{ (.+) \}\r?$").Groups[1].Value
+foreach ($name in 'btnFolder', 'btnDisplay', 'btnDisplay1080', 'btnDisplayTimeout') {
+    Assert ($nodeButtons.Contains("`$ui.$name.Visibility = 'Collapsed'")) "The Node console hides $name (Azure Local nodes have no desktop)."
+}
+Assert ($source -notmatch 'btnTroubleshooter|Start-GuestTroubleshooter|AzureLocal-DeploymentTroubleshooter') 'The Node console has no deployment troubleshooter button.'
 
 $detailsText = ($tokens | Where-Object { $_.Kind -eq 'HereStringLiteral' -and $_.Value.StartsWith('<Grid ') } | Select-Object -First 1).Value
 $details = [Windows.Markup.XamlReader]::Parse($detailsText)
@@ -215,7 +219,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.1.13'
+$Role = 'Node'; $ALFVersion = '2.2.01'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {

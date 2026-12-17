@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.1.13
+﻿# Version: ALF Lab Builder 2.2.01
 # SKU capabilities are scoped to the chosen subscription and region.
 function Initialize-ALFHostSizingPlan($Plan) {
     $hostRow = $Plan.Values | Where-Object Key -eq 'HostVMName' | Select-Object -First 1
@@ -45,10 +45,81 @@ function Initialize-ALFHostSizingPlan($Plan) {
     if ($cli -and $cli.Command -notmatch 'HostVMSize') {
         $cli.Command = $cli.Command.Replace('--size Standard_D48als_v7', '--size "{{HostVMSize}}" --v-cpus-available {{HostAvailableVcpus}}')
     }
+    #Plans from 2.1.13 and older create the host in southcentralus whatever the plan's Region; script 00 uses the Region.
+    if ($cli -and $cli.Command) {
+        $cli.Command = ([string]$cli.Command).Replace('--location southcentralus ', '--location "{{ArcRegion}}" ')
+        if ($cli.PSObject.Properties['Description'] -and $cli.Description) {
+            $cli.Description = ([string]$cli.Description).Replace('Region is fixed to southcentralus and size/available vCPUs to the section 2 selections.', "Region is the plan's Region (section 5), the same as script 00 and Refresh Azure sizes; size/available vCPUs are the section 2 selections.")
+        }
+    }
+}
+
+#Sizes the Planning Console lists and validates without an Azure query: maximum vCPUs and RAM (GiB),
+#from the Microsoft Learn size-series pages (December 2026). Every size has no local temp disk,
+#Premium SSD, Generation 2 and "Nested Virtualization: Supported". Intel sizes are 16-48 vCPUs and
+#96-256 GiB. v6 and newer (and Ebsv5) use NVMe disks; Windows Server 2025 supports NVMe.
+#Regional availability, quota and reduced vCPU counts are still checked by Azure at creation.
+function Get-ALFKnownHostSizes {
+    [ordered]@{
+        'Standard_D48als_v7' = @{ Vcpus = 48; MemoryGB = 96 }    #lab default (AMD)
+        'Standard_D32s_v4'   = @{ Vcpus = 32; MemoryGB = 128 }
+        'Standard_D48s_v4'   = @{ Vcpus = 48; MemoryGB = 192 }
+        'Standard_D32s_v5'   = @{ Vcpus = 32; MemoryGB = 128 }
+        'Standard_D48s_v5'   = @{ Vcpus = 48; MemoryGB = 192 }
+        'Standard_D32s_v6'   = @{ Vcpus = 32; MemoryGB = 128 }
+        'Standard_D48s_v6'   = @{ Vcpus = 48; MemoryGB = 192 }
+        'Standard_D32s_v7'   = @{ Vcpus = 32; MemoryGB = 128 }
+        'Standard_D48s_v7'   = @{ Vcpus = 48; MemoryGB = 192 }
+        'Standard_D48ls_v5'  = @{ Vcpus = 48; MemoryGB = 96 }
+        'Standard_D48ls_v6'  = @{ Vcpus = 48; MemoryGB = 96 }
+        'Standard_D48ls_v7'  = @{ Vcpus = 48; MemoryGB = 96 }
+        'Standard_E16s_v4'   = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E20s_v4'   = @{ Vcpus = 20; MemoryGB = 160 }
+        'Standard_E32s_v4'   = @{ Vcpus = 32; MemoryGB = 256 }
+        'Standard_E16s_v5'   = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E20s_v5'   = @{ Vcpus = 20; MemoryGB = 160 }
+        'Standard_E32s_v5'   = @{ Vcpus = 32; MemoryGB = 256 }
+        'Standard_E16s_v6'   = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E20s_v6'   = @{ Vcpus = 20; MemoryGB = 160 }
+        'Standard_E32s_v6'   = @{ Vcpus = 32; MemoryGB = 256 }
+        'Standard_E16s_v7'   = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E20s_v7'   = @{ Vcpus = 20; MemoryGB = 160 }
+        'Standard_E32s_v7'   = @{ Vcpus = 32; MemoryGB = 256 }
+        'Standard_E16bs_v5'  = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E32bs_v5'  = @{ Vcpus = 32; MemoryGB = 256 }
+        'Standard_E16bs_v6'  = @{ Vcpus = 16; MemoryGB = 128 }
+        'Standard_E32bs_v6'  = @{ Vcpus = 32; MemoryGB = 256 }
+    }
+}
+
+#Exact (case-sensitive) name match, like the Azure metadata checks.
+function Get-ALFKnownHostSize([string]$Size) {
+    $sizes = Get-ALFKnownHostSizes
+    foreach ($name in $sizes.Keys) { if ($name -ceq $Size) { return $sizes[$name] } }
+}
+
+#Maximum vCPUs and whole-GB RAM of an Azure size: from refreshed Azure metadata for that size, else the
+#built-in list. Nothing for Custom (on-premises) or a size neither source knows.
+function Get-ALFHostSizeSpec([string]$Size, $Sku) {
+    if (-not $Size -or $Size -eq 'Custom (on-premises)') { return }
+    if ($Sku -and $Sku.name -ceq $Size) {
+        $vcpus = 0; [decimal]$memory = 0
+        $vcpuText = [string]($Sku.capabilities | Where-Object name -eq 'vCPUs' | Select-Object -First 1).value
+        $memoryText = [string]($Sku.capabilities | Where-Object name -eq 'MemoryGB' | Select-Object -First 1).value
+        if ([int]::TryParse($vcpuText, [ref]$vcpus) -and $vcpus -gt 0 -and
+            [decimal]::TryParse($memoryText, [Globalization.NumberStyles]::Number, [Globalization.CultureInfo]::InvariantCulture, [ref]$memory) -and
+            $memory -gt 0 -and $memory -eq [decimal]::Truncate($memory)) {
+            return @{ Vcpus = $vcpus; MemoryGB = [int]$memory }
+        }
+    }
+    $known = Get-ALFKnownHostSize $Size
+    if ($known) { return @{ Vcpus = [int]$known.Vcpus; MemoryGB = [int]$known.MemoryGB } }
 }
 
 function Get-ALFHostSizeChoices([string]$SelectedSize, $Skus) {
-    @('Standard_D48als_v7', 'Custom (on-premises)', $SelectedSize) + @($Skus | ForEach-Object { $_.name }) |
+    $listed = @(@((Get-ALFKnownHostSizes).Keys) + @($Skus | ForEach-Object { $_.name }) |
+        Where-Object { $_ -and $_ -cne 'Standard_D48als_v7' } | Sort-Object -Unique)
+    @('Standard_D48als_v7', 'Custom (on-premises)', $SelectedSize) + $listed |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
 }
 
@@ -84,8 +155,11 @@ function Test-ALFHostSizing([string]$Size, [string]$AvailableVcpus, $Sku) {
             throw 'Azure returned an invalid maximum vCPU count for this SKU.'
         }
     }
-    # Only this documented default has an offline maximum; do not guess other SKU limits.
-    if ($maximum -eq 0 -and $Size -ceq 'Standard_D48als_v7') { $maximum = 48 }
+    # Only sizes in Get-ALFKnownHostSizes (documented on Microsoft Learn) have an offline maximum; do not guess others.
+    if ($maximum -eq 0) {
+        $known = Get-ALFKnownHostSize $Size
+        if ($known) { $maximum = [int]$known.Vcpus }
+    }
     if ($maximum -le 0) { throw 'Maximum vCPUs unknown for this size. Refresh Azure sizes to read its maximum.' }
     if ($count -gt $maximum) { throw "Available vCPUs cannot exceed this SKU's maximum ($maximum)." }
     return $maximum

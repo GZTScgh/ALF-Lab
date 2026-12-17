@@ -1,0 +1,29 @@
+﻿{
+    "Notes":  "Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size or Custom (on-premises). Delete this file to use the built-in values.",
+    "Fasttrack":  {
+                      "HostVMSize":  "Standard_D32s_v5",
+                      "HostAvailableVcpus":  "32",
+                      "HostMemoryGB":  "128",
+                      "HostMemoryReserveGB":  "8",
+                      "DCVcpus":  "2",
+                      "DCMemoryGB":  "2",
+                      "AdminVcpus":  "4",
+                      "AdminMemoryGB":  "8",
+                      "NodeVcpus":  "24",
+                      "NodeMemoryGB":  "36",
+                      "NodeCount":  "2"
+                  },
+    "Starter":  {
+                    "HostVMSize":  "Standard_D48als_v7",
+                    "HostAvailableVcpus":  "20",
+                    "HostMemoryGB":  "96",
+                    "HostMemoryReserveGB":  "16",
+                    "DCVcpus":  "2",
+                    "DCMemoryGB":  "2",
+                    "AdminVcpus":  "2",
+                    "AdminMemoryGB":  "4",
+                    "NodeVcpus":  "12",
+                    "NodeMemoryGB":  "36",
+                    "NodeCount":  "2"
+                }
+}

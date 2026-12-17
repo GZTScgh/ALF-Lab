@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.1.13
+# Version: ALF Lab Builder 2.2.01
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.1.13'
+$ALFVersion = '2.2.01'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2113Node2 -> AzL2113Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2201Node2 -> AzL2201Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -618,7 +618,7 @@ $CheckScript = 'param($Text) try { & ([scriptblock]::Create($Text)) 2>&1 | Out-S
                       ToolTip="Run the selected read-only check on the node in the Node box."/>
               <Button Name="btnCopyCommand" Content="Copy command" Width="130" Height="28" Margin="0,0,8,0"/>
               <Button Name="btnOpenScript" Content="Open source script" Width="160" Height="28"
-                      ToolTip="Open AzureLocal-DeploymentTroubleshooter.ps1 in Notepad. Run that script itself on a node; on this admin station it would only check this computer."/>
+                      ToolTip="Open AzureLocal-DeploymentTroubleshooter.ps1, the source of these checks, in Notepad. To run a check, select it and click Run on node."/>
             </WrapPanel>
             <TextBox Name="txtCheckOutput" Grid.Row="2" IsReadOnly="True" FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>

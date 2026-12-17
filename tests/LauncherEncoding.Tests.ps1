@@ -55,13 +55,15 @@ function Update-HostSizingStatus { $true }
 function Update-LabSizingStatus { $true }
 function Test-Values { 0 }
 function Save-Values { }
+. (Join-Path $root 'ALFGuestSizing.ps1')
+$script:SizingMode='Crazy'
 $ALFVersion='2.1.1'
 $items=@([pscustomobject]@{Key='HostAvailableVcpus';Value='16';Type='';Label='SuperHost available vCPUs'})
 $work=Join-Path ([IO.Path]::GetTempPath()) ('ALF-RolloutVersion-' + [guid]::NewGuid().ToString('N'))
 $builder=Join-Path $work 'Builder'; $older=Join-Path $work 'Older'; $custom=Join-Path $work 'CustomRollout'
 $null=New-Item -Path $builder,$older -ItemType Directory
 try {
-    Set-Content -LiteralPath (Join-Path $builder 'ALFGuestSizing.ps1') -Value "# Version: ALF Lab Builder 2.1.1`r`n`$minimum = {{HostAvailableVcpus}}" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $builder 'ALFGuestSizing.ps1') -Value "# Version: ALF Lab Builder 2.1.1`r`n`$minimum = {{HostAvailableVcpus}}`r`n`$mode = '{{SizingMode}}'" -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $builder 'Notes.txt') -Value 'No version stamp' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $builder 'ALFLabBuilder.ps1') -Value '# Version: ALF Lab Builder 2.0.0' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $older 'ALFGuestSizing.ps1') -Value "# Version: ALF Lab Builder 2.1.0`r`n`$minimum = 20" -Encoding UTF8
@@ -89,6 +91,7 @@ try {
     $ui.txtTemplates.Text=$builder
     Invoke-Rollout
     Assert ((Get-Content -LiteralPath (Join-Path $custom 'ALFGuestSizing.ps1') -Raw) -match '\$minimum = 16') 'Rollout from this release fills in values.'
+    Assert ((Get-Content -LiteralPath (Join-Path $custom 'ALFGuestSizing.ps1') -Raw) -match "\`$mode = 'Crazy'") 'Rollout fills in the chosen sizing option, which is not a table row.'
     Assert (-not (Test-Path -LiteralPath (Join-Path $custom 'ALFLabBuilder.ps1')) -and ($script:Log -match 'Notes\.txt has no version stamp')) 'Unstamped files still roll out with a warning; the Planning Console is not rolled out.'
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force }

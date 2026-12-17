@@ -1,12 +1,13 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.1.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.01   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 01.Host-PrepareDataDisk.ps1
 # Prepares the lab host:
-#   1. Checks this VM can run Hyper-V (nested virtualization) - stops unless you type YES
-#   2. Creates C:\ISO and F:\VMs
-#   3. Brings the 1 TB data disk online as F:
-#   4. Gets the two install images into C:\ISO (downloads them if missing)
-#      (with -DiskOnly it stops after step 3 - the Host Console downloads the images itself)
+#   1. Attempts the optional time-zone change (falls back to Eastern Standard Time if anything fails)
+#   2. Adds an "ALF Host Console" shortcut to your desktop, to open the Host Console again
+#   3. Checks this VM can run Hyper-V (nested virtualization) - stops unless you type YES
+#   4. Brings the 1 TB data disk online as F: and creates C:\ISO and F:\VMs
+#   5. Gets the two install images into C:\ISO (downloads them if missing)
+#      (with -DiskOnly it stops after step 4 - the Host Console downloads the images itself)
 #        - Windows Server 2025 evaluation VHDX  (for the domain controller)
 #        - Azure Local ISO                      (for the cluster nodes)
 #
@@ -27,12 +28,15 @@
 #        the files come straight from Microsoft's network.
 ##############################################################
 
-#-DiskOnly: time zone, Hyper-V check, data disk and folders only. The Host Console runs it this way and
+#-DiskOnly: time zone, desktop shortcut, Hyper-V check, data disk and folders only. The Host Console runs it this way and
 #           downloads the two images itself, with a progress bar.
 param([switch]$DiskOnly)
 
-#Time zone - set in the Lab Builder (detected from the PC running it)
+#Time zone - set in the Lab Builder (detected from the PC running it). If it can't be set, Eastern Standard Time is tried.
 $TimeZone     = "{{TimeZone}}"
+
+#Desktop shortcut that opens the Host Console again (points to Launch-ALFHostConsole.cmd beside this script)
+$ConsoleShortcutName = "ALF Host Console.lnk"
 
 #Data disk
 $DriveLetter  = "F"
@@ -70,34 +74,77 @@ $AzureLocalPage   = "https://portal.azure.com/#view/Microsoft_Azure_ArcCenterUX/
 #LEARN: Azure VMs start in UTC. Setting the host to the same time zone as the rest of the lab
 #       makes Hyper-V, event log and script timestamps line up with the DC, admin station and nodes.
 #       This only changes how the time is SHOWN - the clock itself still comes from Azure.
+#       If the planned time zone can't be set for any reason (unknown ID, lookup or Set-TimeZone failure),
+#       Eastern Standard Time is tried instead. If that fails too, a warning is shown and step 1 carries on.
 function Set-ALFOptionalHostTimeZone([string]$RequestedId) {
-    try {
-        if ([string]::IsNullOrWhiteSpace($RequestedId) -or $RequestedId -match '\{\{|^<TimeZone>$') {
-            Write-Host '    Optional time zone not supplied - keeping the current setting.' -ForegroundColor Yellow
+    $fallback = 'Eastern Standard Time'
+    function Set-ALFHostTimeZoneId([string]$Id) {
+        $available = @(Get-TimeZone -ListAvailable -ErrorAction Stop)
+        if (-not ($available | Where-Object Id -eq $Id)) { throw 'it is unavailable on this host.' }
+        if ((Get-TimeZone -ErrorAction Stop).Id -eq $Id) {
+            Write-Host "    Already $Id - skipping." -ForegroundColor Yellow
             return
         }
-        $target = $RequestedId
-        $available = @(Get-TimeZone -ListAvailable -ErrorAction Stop)
-        if (-not ($available | Where-Object Id -eq $target)) {
-            $target = 'Eastern Standard Time'
-            Write-Host "    Time zone '$RequestedId' is unavailable - trying Eastern Standard Time." -ForegroundColor Yellow
-            if (-not ($available | Where-Object Id -eq $target)) { throw 'Eastern Standard Time is also unavailable.' }
-        }
-        if ((Get-TimeZone -ErrorAction Stop).Id -eq $target) {
-            Write-Host "    Already $target - skipping." -ForegroundColor Yellow
-        }
-        else {
-            Set-TimeZone -Id $target -ErrorAction Stop
-            Write-Host "    Set to $target." -ForegroundColor Cyan
-        }
+        Set-TimeZone -Id $Id -ErrorAction Stop
+        Write-Host "    Set to $Id." -ForegroundColor Cyan
+    }
+    if ([string]::IsNullOrWhiteSpace($RequestedId) -or $RequestedId -match '\{\{|^<TimeZone>$') {
+        Write-Host '    Optional time zone not supplied - keeping the current setting.' -ForegroundColor Yellow
+        return
+    }
+    try {
+        Set-ALFHostTimeZoneId $RequestedId
+        return
     }
     catch {
-        Write-Host "    Optional time-zone change skipped: $($_.Exception.Message) Host configuration will continue." -ForegroundColor Yellow
+        if ($RequestedId -eq $fallback) {
+            Write-Host "    Optional time-zone change skipped: $($_.Exception.Message) Host configuration will continue." -ForegroundColor Yellow
+            return
+        }
+        Write-Host "    Time zone '$RequestedId' could not be set: $($_.Exception.Message) Trying $fallback." -ForegroundColor Yellow
+    }
+    try { Set-ALFHostTimeZoneId $fallback }
+    catch {
+        Write-Host "    Optional time-zone change skipped: $fallback could not be set either: $($_.Exception.Message) Host configuration will continue." -ForegroundColor Yellow
     }
 }
 
 Write-Host "Setting optional time zone" -ForegroundColor Cyan
 Set-ALFOptionalHostTimeZone $TimeZone
+
+
+#========== HOST CONSOLE DESKTOP SHORTCUT ==========
+#LEARN: The shortcut goes on the desktop of the account running this script - the account you signed in
+#       with (elevating keeps the same account). It opens Launch-ALFHostConsole.cmd in this folder, which
+#       asks for administrator rights. Running step 1 again refreshes it; if it can't be made, step 1 carries on.
+function Add-ALFHostConsoleShortcut([string]$Folder, [string]$Desktop) {
+    $shell = $null
+    $shortcut = $null
+    try {
+        $launcher = Join-Path $Folder 'Launch-ALFHostConsole.cmd'
+        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "$launcher was not found." }
+        if ([string]::IsNullOrWhiteSpace($Desktop)) { throw 'This account has no desktop folder.' }
+        $path = Join-Path $Desktop $ConsoleShortcutName
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($path)
+        $shortcut.TargetPath = $launcher
+        $shortcut.WorkingDirectory = $Folder
+        $shortcut.Description = 'Open the ALF Lab Builder Host Console'
+        $shortcut.IconLocation = 'C:\Windows\System32\shell32.dll,18'
+        $shortcut.Save()
+        Write-Host "    $path -> $launcher" -ForegroundColor Cyan
+    }
+    catch {
+        Write-Host "    Desktop shortcut not created: $($_.Exception.Message) Open the Host Console with Launch-ALFHostConsole.cmd in $Folder." -ForegroundColor Yellow
+    }
+    finally {
+        if ($shortcut -and [Runtime.InteropServices.Marshal]::IsComObject($shortcut)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+        if ($shell -and [Runtime.InteropServices.Marshal]::IsComObject($shell)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    }
+}
+
+Write-Host "Adding the Host Console shortcut to your desktop" -ForegroundColor Cyan
+Add-ALFHostConsoleShortcut $PSScriptRoot ([Environment]::GetFolderPath('Desktop'))
 
 
 #========== HELPER: download a large file safely ==========

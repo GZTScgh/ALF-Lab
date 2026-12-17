@@ -18,7 +18,7 @@ function Set-TimeZone {
     [CmdletBinding()]
     param([string]$Id)
     $script:SetCalls.Add($Id)
-    if ($script:SetFails) { throw 'Simulated access denied' }
+    if ($script:SetFails -or $script:SetFailIds -contains $Id) { throw 'Simulated access denied' }
     $script:CurrentZone = $Id
 }
 function Write-Host {
@@ -41,7 +41,7 @@ foreach ($handler in @(
     . ([scriptblock]::Create($fn.Extent.Text))
     $script:SetCalls = [Collections.Generic.List[string]]::new()
     $script:Messages = [Collections.Generic.List[string]]::new()
-    $script:LookupFails = $false; $script:CurrentLookupFails = $false; $script:SetFails = $false
+    $script:LookupFails = $false; $script:CurrentLookupFails = $false; $script:SetFails = $false; $script:SetFailIds = @()
     $script:Zones = @('Manitoba Standard Time', 'Eastern Standard Time', 'Pacific Standard Time')
     $script:CurrentZone = 'UTC'
     & $functionName 'Manitoba Standard Time'
@@ -80,6 +80,16 @@ foreach ($handler in @(
         & $functionName $empty
         Assert ($script:SetCalls.Count -eq 0) 'Blank/unfilled optional values must skip without trying to set a zone.'
     }
+    $script:LookupFails = $false
+    $script:Zones = @('Manitoba Standard Time', 'Eastern Standard Time'); $script:CurrentZone = 'UTC'; $script:SetFailIds = @('Manitoba Standard Time'); $script:SetCalls.Clear(); $script:Messages.Clear()
+    & $functionName 'Manitoba Standard Time'
+    if ($name -eq '01.Host-PrepareDataDisk.ps1') {
+        Assert ($script:CurrentZone -eq 'Eastern Standard Time' -and ($script:SetCalls -join ',') -eq 'Manitoba Standard Time,Eastern Standard Time' -and @($script:Messages | Where-Object { $_ -match "Manitoba Standard Time' could not be set: Simulated access denied.*Trying Eastern Standard Time" }).Count -eq 1) 'Host step 1: any failure setting the planned time zone tries Eastern Standard Time.'
+    }
+    else {
+        Assert ($script:CurrentZone -eq 'UTC' -and $script:SetCalls.Count -eq 1) 'Guests: a failed Set-TimeZone on an available ID warns without trying Eastern.'
+    }
+    $script:SetFailIds = @()
 }
 
 function Get-CimInstance {
@@ -125,10 +135,23 @@ $hostScript = Join-Path $hostFolder '01.Host-PrepareDataDisk.ps1'
 $hostText = (Get-Content -LiteralPath (Join-Path $root '01.Host-PrepareDataDisk.ps1') -Raw).Replace('{{TimeZone}}', 'Manitoba Standard Time')
 [IO.File]::WriteAllText($hostScript, $hostText, [Text.UTF8Encoding]::new($true))
 Copy-Item -LiteralPath (Join-Path $root 'ALFNodeSettings.ps1') -Destination $hostFolder
+$hostLauncher = Join-Path $hostFolder 'Launch-ALFHostConsole.cmd'
+[IO.File]::WriteAllText($hostLauncher, "@echo off`r`n")
+#The desktop shortcut is never written: WScript.Shell is mocked and only records what would be saved.
+$script:ShortcutMock = [pscustomobject]@{ TargetPath = ''; WorkingDirectory = ''; Description = ''; IconLocation = ''; Saved = $false }
+$script:ShortcutMock | Add-Member -MemberType ScriptMethod -Name Save -Value { $this.Saved = $true }
+$script:ShellMock = [pscustomobject]@{}
+$script:ShellMock | Add-Member -MemberType ScriptMethod -Name CreateShortcut -Value { param($path) $script:ShortcutPath = $path; return $script:ShortcutMock }
+function New-Object {
+    param([string]$ComObject)
+    if ($ComObject -ne 'WScript.Shell') { throw "Unexpected New-Object $ComObject" }
+    return $script:ShellMock
+}
 function Reset-HostRun {
     $script:CreatedFolders = [Collections.Generic.List[string]]::new()
     $script:Messages.Clear(); $script:SetCalls.Clear(); $script:Prompts.Clear(); $script:CurrentZone = 'UTC'
     $script:DiskFails = $false; $script:Cpu = $capableCpu; $script:HyperVService = $false; $script:Answer = ''
+    $script:ShortcutMock.Saved = $false; $script:ShortcutMock.TargetPath = ''; $script:ShortcutPath = ''
 }
 try {
     foreach ($failure in 'Set', 'Lookup', 'MissingFallback') {
@@ -141,6 +164,13 @@ try {
         Assert (@($script:Messages | Where-Object { $_ -match 'Optional time-zone change skipped|Manitoba Standard Time.*unavailable' }).Count -ge 1) 'Host step 1 must reach the optional time-zone handler.'
         Assert (@($script:Messages | Where-Object { $_ -match '^\s*This VM can run Hyper-V \(nested' }).Count -eq 1 -and $script:Prompts.Count -eq 0) 'A VM that can run Hyper-V passes the check without a question.'
     }
+    $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ALF Host Console.lnk'
+    Assert ($script:ShortcutMock.Saved -and $script:ShortcutPath -eq $desktopShortcut -and $script:ShortcutMock.TargetPath -eq $hostLauncher -and $script:ShortcutMock.WorkingDirectory -eq $hostFolder) 'Host step 1 saves an ALF Host Console shortcut to Launch-ALFHostConsole.cmd on the signed-in account''s desktop.'
+    Reset-HostRun
+    Remove-Item -LiteralPath $hostLauncher
+    . $hostScript -DiskOnly | Out-Null
+    Assert (-not $script:ShortcutMock.Saved -and @($script:Messages | Where-Object { $_ -match 'Desktop shortcut not created: .*Launch-ALFHostConsole\.cmd was not found' }).Count -eq 1 -and @($script:Messages | Where-Object { $_ -match 'Data disk ready' }).Count -eq 1) 'Without the launcher, step 1 warns about the shortcut and still prepares the disk.'
+    [IO.File]::WriteAllText($hostLauncher, "@echo off`r`n")
     $script:LookupFails = $false; $script:SetFails = $false; $script:Zones = @('Eastern Standard Time')
     Reset-HostRun
     $script:Cpu = $noNestedCpu; $script:Answer = 'no'
@@ -149,6 +179,7 @@ try {
     catch { $stopped = $_.Exception.Message -match "Stopped: this VM can't run Hyper-V.*step 1" }
     Assert $stopped 'A VM size without nested virtualization stops step 1 unless you type YES.'
     Assert ($script:Prompts.Count -eq 1 -and $script:CreatedFolders.Count -eq 0) 'Step 1 asks once and builds nothing when stopped.'
+    Assert ($script:ShortcutMock.Saved) 'The desktop shortcut is made before the Hyper-V check, so the console can be reopened after resizing the VM.'
     Assert (@($script:Messages | Where-Object { $_ -match 'Resize the Azure VM.*Refresh Azure sizes' }).Count -eq 1) 'Explain how to fix a VM size without nested virtualization.'
     Reset-HostRun
     $script:Cpu = $noNestedCpu; $script:Answer = ' yes '
@@ -166,5 +197,8 @@ try {
     catch { $diskFailed = $_.Exception.Message -eq 'Simulated disk failure' }
     Assert $diskFailed 'Real disk-preparation failures must still fail host step 1.'
 }
-finally { Remove-Item -LiteralPath $hostFolder -Recurse -Force -ErrorAction SilentlyContinue }
-Write-Output "PASS: $script:Passed host/guest time-zone checks; all three guest roles and host -DiskOnly, no system changes."
+finally {
+    Remove-Item -LiteralPath function:New-Object -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $hostFolder -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Output "PASS: $script:Passed host/guest time-zone checks; all three guest roles and host -DiskOnly (desktop shortcut mocked), no system changes."
