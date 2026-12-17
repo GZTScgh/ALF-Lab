@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.00   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.01   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.2.00"
+$ALFVersion = "2.2.01"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -81,7 +81,7 @@ $StateFile = Join-Path $Here "ALFHostConsole-State.json"
 $Tasks = @(
     [pscustomobject]@{ Id = "Disk";     Kind = "Script";   Script = "01.Host-PrepareDataDisk.ps1"; Args = "-DiskOnly"; Needs = @()
         Title = "Prepare the data disk"
-        Text  = "Attempts the optional time-zone change (any unavailable ID falls back to Eastern Standard Time), then checks this VM can run Hyper-V (nested virtualization) - if this VM size can't, it stops unless you type YES. Then brings the 1 TB data disk online as F: and creates C:\ISO and F:\VMs. Time-zone failures warn and do not stop disk preparation." }
+        Text  = "$([char]0x2022) Attempt optional time zone change (fall back to Eastern Standard Time if any failure)`n$([char]0x2022) Confirm Hyper-V capable - stops unless you type YES`n$([char]0x2022) Bring the 1 TB data disk online as F: and create F:\VMs" }
     [pscustomobject]@{ Id = "ServerVhd"; Kind = "Download"; Script = ""; Args = ""; Needs = @()
         Title = "Download the Windows Server 2025 evaluation VHDX"
         Text  = "The disk image for the domain controller and the admin station. Saved to C:\ISO." }

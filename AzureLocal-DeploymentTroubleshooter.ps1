@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Version: ALF Lab Builder 2.2.00
+# Version: ALF Lab Builder 2.2.01
 # Check catalog for the ADM1 deployment troubleshooter (ALFDeploymentTroubleshooter.ps1), which reads the
 # Add-Check entries and runs them on a node over PowerShell remoting. Delivered to the admin station by step 8. Read-only.
 <#

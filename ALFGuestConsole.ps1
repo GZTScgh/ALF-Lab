@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.00
+# Version: ALF Lab Builder 2.2.01
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.00'
+$ALFVersion = '2.2.01'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop

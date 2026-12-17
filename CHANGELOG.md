@@ -1,13 +1,18 @@
 ﻿# Changelog
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
-(`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; 2.2.00 collects a
-set of changes and stays 2.2.00 until the next version is started.
+(`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
+collects a set of changes and stays the same until the next version is started (now 2.2.01).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.00 is 2200). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 and 2.2.01. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.01 is 2201). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.01
+- **Host Console step 1 text** is now three bullets: *Attempt optional time zone change (fall back to Eastern Standard Time if any failure)*, *Confirm Hyper-V capable - stops unless you type YES*, *Bring the 1 TB data disk online as F: and create F:\VMs*.
+- **Host Console desktop shortcut:** step 1 (script 01) puts **ALF Host Console** on the desktop of the signed-in account. It opens `Launch-ALFHostConsole.cmd` in `C:\ISO` (which asks for administrator rights), so the console is easy to reopen, for example after the Hyper-V restart. It is made before the Hyper-V check and refreshed each time step 1 runs; if it can't be made, step 1 warns and carries on.
+- **Host time-zone fallback:** script 01 now tries Eastern Standard Time when the planned time zone can't be set for any reason (an unknown ID, a lookup failure or a Set-TimeZone failure), not only for an unknown ID. If Eastern can't be set either, it warns and carries on. The guest scripts (06dc, 08adm, 12) are unchanged.
 
 ## 2.2.00
 - **Planning Console sections:** section 2 is now only the Super Host and is titled *2. Super Host - Azure VM or on-premises Hyper-V host. This will host the VMs used in this lab* (host size, resource group, VM name, available vCPUs, RAM, RAM reserve, create-VM command, administrator account). The DC, admin station and node vCPUs/RAM and the number of nodes moved to a new section *4. Lab VMs - domain controller, admin station and Azure Local nodes* (blue, building the lab). The old sections 4-8 are now 5-9: Azure Local cluster, Active Directory, Nodes, Azure portal deployment wizard, Admin station. Plans saved by older versions are moved into the new layout when loaded, with their values kept and help text that names a section renumbered.
