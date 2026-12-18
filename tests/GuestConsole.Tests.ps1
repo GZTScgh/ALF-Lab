@@ -36,8 +36,8 @@ foreach ($name in 'why','learn','check','confirm') { Assert (-not $row.FindName(
 Set-GuestCardState $card (New-ALFGuestCheck 'NotDone' '')
 Assert ([string]::IsNullOrEmpty($card.statusDetail.Text)) 'Clearing a script problem removes its stale detail.'
 $card.num.Text = '2'
-$card.title.Text = 'Configure the admin station'
-$card.desc.Text = 'Set networking, install management tools and join the domain. Restart afterward.'
+$card.title.Text = 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)'
+$card.desc.Text = "$([char]0x2022) Set networking`n$([char]0x2022) Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$([char]0x2022) Change the name, join the domain - Restart."
 $card.script.Text = '08adm.Admin-Configure.ps1'
 $card.status.Text = 'Needs attention'
 $card.statusDetail.Text = 'Restart required to finish the computer name change.'
@@ -60,6 +60,12 @@ foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=1}, @{Role='Nod
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
+$nameAssigns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$DCName', '$AdminStationName' })
+Assert (($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$AdminStationName' }).Right.Extent.Text -eq "'{{AdminStationName}}'" -and ($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$DCName' }).Right.Extent.Text -eq "'ContosoDC1'") 'The console takes the admin station name from rollout and uses the lab DC name.'
+$DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'
+$adminCard = Get-GuestTasks Admin | Select-Object -First 1
+Assert ($adminCard.Title -ceq 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)' -and ($adminCard.Text -split "`n").Count -eq 3 -and $adminCard.Text -match 'Hyper-V, Failover Cluster, AD, DNS, Group Policy' -and $adminCard.Text -match 'join the domain - Restart\.$') 'The admin card names both VMs and lists its three parts as bullets.'
+Remove-Variable DCName, AdminStationName
 $dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-GuestDestructiveDialog' }, $true)[0]
 . ([scriptblock]::Create($dialogFn.Extent.Text))
 $dialog = New-GuestDestructiveDialog 'AzL2104Node1'
@@ -219,7 +225,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.01'
+$Role = 'Node'; $ALFVersion = '2.2.02'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -457,5 +463,55 @@ try {
     }
 } finally {
     foreach ($name in 'New-Object','Set-Content','Test-Path','Remove-Item','Copy-VMFile') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
+}
+
+#Step 8 also copies the Windows Server 2025 evaluation VHDX into the admin station's C:\ISO, once
+$imageAssigns = @($deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -in '$ServerVhd', '$GuestImageFiles' }, $true))
+foreach ($assign in $imageAssigns) { Set-Variable -Name $assign.Left.VariablePath.UserPath -Value (& ([scriptblock]::Create($assign.Right.Extent.Text))) }
+function Get-ALFTestScriptSetting([string]$File, [string]$Name) {
+    $settingAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root $File), [ref]$null, [ref]$null)
+    $assign = $settingAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$Name" }, $true)[0]
+    & ([scriptblock]::Create($assign.Right.Extent.Text))
+}
+Assert (@($GuestImageFiles.Keys).Count -eq 1 -and $GuestImageFiles.Contains('{{AdminStationName}}') -and (@($GuestImageFiles['{{AdminStationName}}']) -join ',') -eq $ServerVhd) 'Only the admin station gets the evaluation VHDX.'
+Assert ($ServerVhd -eq (Get-ALFTestScriptSetting '01.Host-PrepareDataDisk.ps1' 'ServerVhd') -and $ServerVhd -eq (Get-ALFTestScriptSetting '04adm.Host-CreateAdminStationVM.ps1' 'SourceVhd') -and $ServerVhd -eq (Get-ALFTestScriptSetting '04dc.Host-CreateDCVM.ps1' 'SourceVhd')) 'Script 05 copies the same VHDX that step 2 downloads and scripts 04dc/04adm use.'
+$imageLoop = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -eq '$Images' }, $true) | Select-Object -First 1
+$ancestors = @(); $node = $imageLoop; while ($node) { $ancestors += $node; $node = $node.Parent }
+$gate = $ancestors | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] } | Select-Object -First 1
+$outerLoop = $ancestors | Where-Object { $_ -is [Management.Automation.Language.ForEachStatementAst] -and $_.Condition.Extent.Text -eq '$CopyPlan.Keys' } | Select-Object -First 1
+$imagesAssign = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Images' }, $true) | Select-Object -First 1
+Assert ($imageLoop -and $imageLoop.Body.Extent.Text -match 'Copy-ALFGuestImage \$VMName \$Image \$GuestFolder' -and $gate -and $gate.Clauses[0].Item1.Extent.Text -eq '$CopyServerVhd' -and $outerLoop -and $imagesAssign.Right.Extent.Text -match 'GuestImageFiles\[\$VMName\]') 'Each running DC/admin VM gets its own images after its scripts and shortcut, only with -CopyServerVhd.'
+$copyParam = @($deliveryAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'CopyServerVhd' })
+Assert ($copyParam.Count -eq 1 -and $copyParam[0].StaticType -eq [switch] -and -not $copyParam[0].DefaultValue -and $gate.Clauses.Count -eq 2 -and $gate.Clauses[1].Item2.Extent.Text -match 'tick the box on Host Console step 8') 'The VHDX is optional: script 05 copies it only with -CopyServerVhd (off by default) and says how to ask for it.'
+$fn = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Copy-ALFGuestImage' }, $true)[0]
+. ([scriptblock]::Create($fn.Extent.Text))
+$imageFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-ServerEval-' + [guid]::NewGuid().ToString('N') + '.vhdx')
+[IO.File]::WriteAllBytes($imageFile, [byte[]]::new(1024))
+$script:HostMessages = [Collections.Generic.List[string]]::new()
+$script:ImageCopies = [Collections.Generic.List[object]]::new()
+function Write-Host { param($Object, $ForegroundColor) $script:HostMessages.Add([string]$Object) }
+function Copy-VMFile {
+    param($Name, $SourcePath, $DestinationPath, [switch]$CreateFullPath, $FileSource, [switch]$Force, $ErrorAction)
+    $script:ImageCopies.Add(@{ Name = $Name; Source = $SourcePath; Destination = $DestinationPath; CreateFullPath = [bool]$CreateFullPath; FileSource = $FileSource; Force = [bool]$Force })
+    if ($script:ImageCopyError) { throw $script:ImageCopyError }
+}
+try {
+    $script:ImageCopyError = $null
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
+    $copy = $script:ImageCopies[0]
+    Assert ($script:ImageCopies.Count -eq 1 -and $copy.Name -eq 'ContosoADM1' -and $copy.Source -eq $imageFile -and $copy.Destination -eq ('C:\ISO\' + (Split-Path $imageFile -Leaf)) -and $copy.CreateFullPath -and $copy.FileSource -eq 'Host' -and -not $copy.Force -and $warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Copied to' }).Count -eq 1) 'The VHDX is copied into the VM''s C:\ISO without -Force, so an existing copy is never overwritten.'
+    $script:ImageCopyError = 'Failed to initiate copying files to the guest: The file exists. (0x80070050)'
+    $script:HostMessages.Clear()
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
+    Assert ($warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Already in C:\\ISO\\.* - skipped.*interrupted' }).Count -eq 1) 'A VHDX already in the VM is skipped, with a hint for an interrupted copy.'
+    $script:ImageCopyError = 'There is not enough space on the disk. (0x80070070)'
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
+    Assert ($warning.Count -eq 1 -and "$($warning[0])" -match 'not enough space' -and "$($warning[0])" -match 'free space') 'Other copy failures warn and step 8 carries on.'
+    $script:ImageCopies.Clear()
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' ($imageFile + '.missing') 'C:\ISO' 3>&1)
+    Assert ($script:ImageCopies.Count -eq 0 -and "$($warning[0])" -match 'Host Console step 2') 'A VHDX that is not on the host is not copied and points to step 2.'
+} finally {
+    foreach ($name in 'Write-Host','Copy-VMFile') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $imageFile -Force -ErrorAction SilentlyContinue
 }
 Write-Output "PASS: $script:Passed guest theme/state/shortcut checks; no configuration run."

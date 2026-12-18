@@ -71,7 +71,7 @@ try {
     $NodeNames = @($planned); $Here = $fixtureRoot; $StateFile = Join-Path $fixtureRoot 'run-state.json'
     $tasksCode = $consoleAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$Tasks' } | Select-Object -First 1
     . ([scriptblock]::Create($tasksCode.Extent.Text))
-    $Tasks = @($Tasks | Where-Object Id -in 'Nodes', 'Prepare')
+    $Tasks = @($Tasks | Where-Object Id -in 'Copy', 'Nodes', 'Prepare')
     $script:Rows = @{}; $script:RunState = @{ Nodes = @{ Result = 'OK' }; Prepare = @{ Result = 'OK' }; Disk = @{ Result = 'OK' } }
     $script:Running = $null; $script:Downloads = @{}
     $ui = @{ panelTasks = [Windows.Controls.StackPanel]::new() }
@@ -128,6 +128,30 @@ try {
     Assert (-not $nodeRow.applyNodes.IsEnabled -and -not $nodeRow.nodeBoxes[0].IsEnabled -and -not $nodeRow.nodeCount.IsEnabled) 'Running steps lock node selection.'
     Assert-Throws { Set-HostNodeNames $planned } 'Apply must reject changes during a running step.'
     $script:Running = $null
+
+    # Step 8: the optional evaluation VHDX checkbox (unticked by default) adds -CopyServerVhd to script 05.
+    $copyRow = $script:Rows.Copy
+    Update-Buttons
+    Assert ($copyRow.copyServerVhd.Visibility -eq 'Visible' -and $script:Rows.Nodes.copyServerVhd.Visibility -eq 'Collapsed' -and -not $copyRow.copyServerVhd.IsChecked -and $copyRow.copyServerVhd.IsEnabled -and $copyRow.copyServerVhdText.Text -eq 'Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\ISO in AdminBox') 'Only step 8 has the evaluation VHDX checkbox; it starts unticked and names the admin station.'
+    Assert ((Get-TaskArgs (Get-Task 'Copy')) -eq '' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1' -and $copyRow.desc.Text -notmatch 'VHDX' -and $copyRow.title.Text -eq 'Copy files into ContosoDC1 and AdminBox virtual machine folders') 'Unticked, step 8 runs script 05 without the VHDX.'
+    $copyRow.copyServerVhd.IsChecked = $true
+    Assert ((Get-TaskArgs (Get-Task 'Copy')) -eq '-CopyServerVhd' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1 -CopyServerVhd' -and $script:LastLog -match 'will also copy') 'Ticking the box adds -CopyServerVhd and shows it on the card.'
+    Set-Content -LiteralPath (Join-Path $fixtureRoot '05.Host-CopyScriptsToVM.ps1') -Value '#fixture'
+    $script:Current = @{ DC = 'Done'; Admin = 'Done' }
+    $script:Logs = [Collections.Generic.List[string]]::new()
+    function Write-Log([string]$Text) { $script:LastLog = $Text; $script:Logs.Add($Text) }
+    & {
+        function Start-Process { param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$PassThru) $script:Launched = "$ArgumentList"; [pscustomobject]@{ Handle = 1; HasExited = $false } }
+        function Set-RowState { param($Id, $State, $Detail) $script:RowState = "$Id=$State" }
+        Start-LabScript (Get-Task 'Copy')
+    }
+    $wrapper = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([regex]::Match($script:Launched, '-EncodedCommand (\S+)').Groups[1].Value))
+    Assert ($wrapper -match "& '\.\\05\.Host-CopyScriptsToVM\.ps1' -CopyServerVhd" -and @($script:Logs | Where-Object { $_ -match '^Started 05\.Host-CopyScriptsToVM\.ps1 -CopyServerVhd in a new window' }).Count -eq 1) 'Run passes -CopyServerVhd to script 05 and logs it.'
+    Assert (-not $copyRow.copyServerVhd.IsEnabled) 'The checkbox is locked while a step runs.'
+    $script:Running = $null
+    Update-Buttons
+    $copyRow.copyServerVhd.IsChecked = $false
+    Assert ($copyRow.copyServerVhd.IsEnabled -and (Get-TaskArgs (Get-Task 'Copy')) -eq '' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1' -and $script:LastLog -match 'will not copy') 'Unticking removes the switch again.'
 
     # Fill the templates from the starter plan (Rollout\ is local-only), then run only their node-name/IP setup assignments.
     $planValues = @{}

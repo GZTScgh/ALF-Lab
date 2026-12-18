@@ -1,9 +1,9 @@
-# Version: ALF Lab Builder 2.2.01
+# Version: ALF Lab Builder 2.2.02
 # Admin station deployment troubleshooter. Watches an Azure Local deployment on a node from ADM1:
 # where the logs are, whether they are still being written, and read-only guided checks.
 # The only local change it can make is adding the nodes to this computer's WinRM TrustedHosts (Trust nodes).
 
-$ALFVersion = '2.2.01'
+$ALFVersion = '2.2.02'
 $Here = $PSScriptRoot
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
@@ -21,7 +21,7 @@ $PlanIPEnd = '{{NodeIPEnd}}'
 $PlanLocalAdmin = '{{LocalAdminName}}'
 $PlanDomain = '{{DomainNetbios}}'
 
-#Suggests the next node name (AzL2201Node2 -> AzL2201Node3), like Get-ALFNextNodeName on the host.
+#Suggests the next node name (AzL2202Node2 -> AzL2202Node3), like Get-ALFNextNodeName on the host.
 function Get-ALFTroubleshooterNextName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -649,7 +649,7 @@ foreach ($node in $Nodes) { $ui.cmbNode.Items.Add($node.Label) | Out-Null }
 if ($Nodes.Count) { $ui.cmbNode.SelectedIndex = 0 }
 else {
     $ui.borderPlaceholder.Visibility = 'Visible'
-    $ui.txtPlaceholder.Text = 'The planned node names and IP addresses are not filled in. Use Roll out scripts in the Planning Console and run step 8 (Copy scripts) in the Host Console again, or type a node name or IP address in the Node box.'
+    $ui.txtPlaceholder.Text = 'The planned node names and IP addresses are not filled in. Use Roll out scripts in the Planning Console and run step 8 (Copy files) in the Host Console again, or type a node name or IP address in the Node box.'
 }
 $ui.txtUser.Text = $LocalAdmin
 $ui.txtGuide.Text = Get-ALFLogGuide $Nodes $LocalAdmin
@@ -659,7 +659,7 @@ if (Test-Path -LiteralPath $CatalogPath -PathType Leaf) {
     try { $Checks = @(Get-ALFTroubleshooterCatalog $CatalogPath | Where-Object { Test-ALFReadOnlyCommand $_.Command }) }
     catch { $ui.txtCheckInfo.Text = "The checks could not be read: $($_.Exception.Message)" }
 }
-else { $ui.txtCheckInfo.Text = 'AzureLocal-DeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy scripts) again in the Host Console to deliver it.' }
+else { $ui.txtCheckInfo.Text = 'AzureLocal-DeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy files) again in the Host Console to deliver it.' }
 foreach ($check in $Checks) { $ui.lstChecks.Items.Add($check) | Out-Null }
 if ($Checks.Count) { $ui.txtCheckInfo.Text = 'Select a check on the left to see why and when to use it.' }
 
@@ -906,7 +906,7 @@ $ui.btnCopyCommand.Add_Click({
     })
 $ui.btnOpenScript.Add_Click({
         if (Test-Path -LiteralPath $CatalogPath -PathType Leaf) { Start-Process notepad.exe -ArgumentList "`"$CatalogPath`"" }
-        else { Show-TsMessage 'AzureLocal-DeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy scripts) again in the Host Console.' 'Open source script' 'Warning' }
+        else { Show-TsMessage 'AzureLocal-DeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy files) again in the Host Console.' 'Open source script' 'Warning' }
     })
 $window.Add_Closing({
         $AutoTimer.Stop()
