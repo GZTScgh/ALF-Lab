@@ -101,8 +101,8 @@ $Tasks = @(
         Title = "Create the admin station VM"
         Text  = "Creates $AdminStationName with {{AdminVcpus}} vCPUs / {{AdminMemoryGB}} GB static RAM from the evaluation VHDX with Hyper-V Time Synchronization disabled. Then connect to it, finish Windows setup and sign in once." }
     [pscustomobject]@{ Id = "Copy";     Kind = "Script";   Script = "05.Host-CopyScriptsToVM.ps1"; Args = ""; Needs = @("DC", "Admin")
-        Title = "Copy the scripts into the DC and admin station"
-        Text  = "Disables Hyper-V Time Synchronization on the DC/admin VMs and copies scripts and guided guest consoles into C:\ISO inside each VM. The admin station also gets the deployment troubleshooter (ALFDeploymentTroubleshooter.ps1 and AzureLocal-DeploymentTroubleshooter.ps1). Adds an ALF DC Console or ALF Admin Console shortcut to local Administrator's desktop in the corresponding VM. After Windows setup, use the desktop shortcut or the matching launcher in C:\ISO." }
+        Title = "Copy files into $DCName and $AdminStationName virtual machine folders"
+        Text  = "$([char]0x2022) Confirm Hyper-V time sync disabled`n$([char]0x2022) Copy consoles and files into C:\ISO`n$([char]0x2022) Add ALF DC Console & ALF Admin Console shortcuts to all users' desktops" }
     [pscustomobject]@{ Id = "Nodes";    Kind = "Script";   Script = "10.Host-CreateNodeVMs.ps1"; Args = ""; Needs = @("Disk", "AzureLocalIso", "Switches")
         Title = "Create the Azure Local node VMs"
         Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node." }
@@ -179,6 +179,9 @@ $RowXaml = @'
     <StackPanel Grid.Column="1" Margin="4,0,12,0">
       <TextBlock Name="title" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
       <TextBlock Name="desc" TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,0"/>
+      <CheckBox Name="copyServerVhd" Margin="0,6,0,0" Visibility="Collapsed" IsChecked="False" VerticalContentAlignment="Center">
+        <TextBlock Name="copyServerVhdText" TextWrapping="Wrap"/>
+      </CheckBox>
       <TextBlock Name="script" Foreground="Gray" FontFamily="Consolas" FontSize="13" Margin="0,2,0,0"/>
       <StackPanel Name="nodeOptions" Margin="0,8,0,0" Visibility="Collapsed">
         <TextBlock Text="Choose how many Azure Local nodes to create on this host (2-16, default 2) and their names:" TextWrapping="Wrap"/>
@@ -541,11 +544,27 @@ function Update-Buttons {
             $row.run.IsEnabled = -not $script:Running
         }
     }
+    if ($script:Rows['Copy']) { $script:Rows['Copy'].copyServerVhd.IsEnabled = -not $script:Running }
     Update-NodeSelection
 }
 
 
 #========== RUN A LAB SCRIPT ==========
+#A step's arguments: step 8 adds -CopyServerVhd when its checkbox is ticked
+function Get-TaskArgs($Task) {
+    $taskArgs = [string]$Task.Args
+    if ($Task.Id -eq 'Copy' -and $script:Rows['Copy'] -and $script:Rows['Copy'].copyServerVhd.IsChecked) { $taskArgs = "$taskArgs -CopyServerVhd" }
+    return $taskArgs.Trim()
+}
+
+function Update-CopyServerVhdChoice {
+    $t = Get-Task 'Copy'
+    $row = $script:Rows['Copy']
+    $row.script.Text = ("{0} {1}" -f $t.Script, (Get-TaskArgs $t)).Trim()
+    if ($row.copyServerVhd.IsChecked) { Write-Log "Step 8 will also copy the Windows Server 2025 evaluation VHDX into C:\ISO in $AdminStationName (skipped if it's already there)." }
+    else { Write-Log "Step 8 will not copy the Windows Server 2025 evaluation VHDX." }
+}
+
 #LEARN: The script runs in its own PowerShell window (so you can answer its questions).
 #       -EncodedCommand passes the wrapper without any quoting problems. The wrapper catches
 #       errors, waits for Enter, and returns exit code 0 (finished) or 1 (stopped with an error).
@@ -557,6 +576,7 @@ function Start-LabScript($Task) {
     if ($script:Running) { Write-Log "Wait for $($script:Running.Task.Script) to finish first."; return }
     $path = Join-Path $Here $Task.Script
     if (-not (Test-Path -LiteralPath $path)) { Write-Log "Not found: $path - copy the rolled-out scripts into $Here"; return }
+    $runArgs = Get-TaskArgs $Task
 
     #Warn about steps that aren't done yet
     $missing = @($Task.Needs | Where-Object { $script:Current[$_] -ne "Done" } | ForEach-Object { (Get-Task $_).Title })
@@ -572,7 +592,7 @@ function Start-LabScript($Task) {
 `$host.UI.RawUI.WindowTitle = '$title'
 Set-Location -LiteralPath '$folder'
 `$ok = `$true
-try { & '.\$($Task.Script)' $($Task.Args) }
+try { & '.\$($Task.Script)' $runArgs }
 catch { `$ok = `$false; Write-Host ''; Write-Host ("ERROR: " + `$_.Exception.Message) -ForegroundColor Red }
 Write-Host ''
 if (`$ok) { Write-Host 'Finished.' -ForegroundColor Green } else { Write-Host 'Stopped with an error - see above.' -ForegroundColor Red }
@@ -584,7 +604,7 @@ if (`$ok) { exit 0 } else { exit 1 }
     $null = $proc.Handle   #keeps the exit code readable after the window closes
     $script:Running = @{ Task = $Task; Process = $proc; Started = Get-Date }
     Set-RowState $Task.Id "Running" "In its own window - started $(Get-Date -Format 'HH:mm')"
-    Write-Log "Started $($Task.Script) $($Task.Args) in a new window."
+    Write-Log "Started $(("{0} {1}" -f $Task.Script, $runArgs).Trim()) in a new window."
     Update-Buttons
 }
 
@@ -872,7 +892,7 @@ foreach ($t in $Tasks) {
     $step++
     $card = [Windows.Markup.XamlReader]::Parse($RowXaml)
     $row = @{}
-    foreach ($n in "numBack", "num", "title", "desc", "script", "prog", "bar", "pct", "progText", "status", "statusDetail", "run", "extra", "nodeOptions", "nodeCount", "nodeNamePanel", "applyNodes", "nodeSelection") { $row[$n] = $card.FindName($n) }
+    foreach ($n in "numBack", "num", "title", "desc", "copyServerVhd", "copyServerVhdText", "script", "prog", "bar", "pct", "progText", "status", "statusDetail", "run", "extra", "nodeOptions", "nodeCount", "nodeNamePanel", "applyNodes", "nodeSelection") { $row[$n] = $card.FindName($n) }
     $row.num.Text   = "$step"
     $row.title.Text = $t.Title
     $row.desc.Text  = $t.Text
@@ -890,6 +910,13 @@ foreach ($t in $Tasks) {
             }
         })
         $row.applyNodes.Add_Click({ Apply-HostNodeNames })
+    }
+    if ($t.Id -eq 'Copy') {
+        $row.copyServerVhd.Visibility = 'Visible'
+        $row.copyServerVhdText.Text = "Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\ISO in $AdminStationName"
+        $row.copyServerVhd.ToolTip = "Optional, unticked each time the console opens. Copies the VHDX that step 2 downloaded, which takes several minutes. If it's already in the VM, it's skipped."
+        $row.copyServerVhd.Add_Checked({ Update-CopyServerVhdChoice })
+        $row.copyServerVhd.Add_Unchecked({ Update-CopyServerVhdChoice })
     }
     if ($t.Kind -eq "Script") {
         $row.script.Text   = ("{0} {1}" -f $t.Script, $t.Args).Trim()

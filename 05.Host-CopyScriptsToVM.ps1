@@ -1,14 +1,23 @@
 ﻿##############################################################
 # Version: ALF Lab Builder 2.2.01   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 05.Host-CopyScriptsToVM.ps1
-# Copies lab scripts from the host into a VM (no clipboard or network needed)
+# Copies files from the host into the DC and admin station VMs (no clipboard or network needed):
+#   - Makes sure Hyper-V Time Synchronization is disabled in each VM
+#   - Copies the scripts and guided guest consoles into C:\ISO
+#   - Adds the ALF DC Console / ALF Admin Console shortcut to the Public Desktop (every user's desktop)
+#   - Copies the Windows Server 2025 evaluation VHDX into the admin station's C:\ISO, only with -CopyServerVhd
+#     (the checkbox on Host Console step 8; skipped if it's already there)
 #
 # RUN ON: the Hyper-V host, elevated PowerShell
 # USE:    after the VM's OS is installed and you have signed in once
+#         .\05.Host-CopyScriptsToVM.ps1                  scripts, consoles and shortcuts
+#         .\05.Host-CopyScriptsToVM.ps1 -CopyServerVhd   ...and the evaluation VHDX for the admin station
 #
 # LEARN: Copy-VMFile uses the Hyper-V "Guest Service Interface" (VMBus), not the network.
 #        It works even before the VM has an IP address.
 ##############################################################
+
+param([switch]$CopyServerVhd)
 
 #Which VMs get which scripts (a VM that doesn't exist or isn't running is skipped)
 #   The NODES get their files from 11.Host-PrepareNodes.ps1 instead,
@@ -26,6 +35,12 @@ $ConsoleFiles = @("ALFGuestConsole.ps1", "ALFGuestStepRunner.ps1", "ALFGuestStat
 #Extra tools for one VM only: the admin station watches the Azure Local deployment from here
 $GuestExtraFiles = @{
     "{{AdminStationName}}" = @("ALFDeploymentTroubleshooter.ps1", "AzureLocal-DeploymentTroubleshooter.ps1")
+}
+#Large images for one VM only, copied once and only with -CopyServerVhd: the admin station can get the
+#Windows Server 2025 evaluation VHDX (Host Console step 2 downloads it; same path as $ServerVhd in 01 and $SourceVhd in 04dc/04adm)
+$ServerVhd = "C:\ISO\26100.1742.amd64fre.ge_release_svc_refresh.240906-0331_server_serverdatacentereval_en-us.vhdx"
+$GuestImageFiles = @{
+    "{{AdminStationName}}" = @($ServerVhd)
 }
 
 $SourceFolder = "C:\ISO"     #where the scripts are on the host
@@ -72,6 +87,32 @@ function Copy-ALFGuestConsoleShortcut {
     }
 }
 
+#Copies a large image into the VM once.
+#LEARN: Copy-VMFile without -Force never overwrites - if the file is already in the VM, Hyper-V answers
+#       "The file exists" (0x80070050), so an image copied by an earlier run is skipped instead of copied again.
+function Copy-ALFGuestImage([string]$VMName, [string]$SourcePath, [string]$GuestFolder) {
+    $name = Split-Path $SourcePath -Leaf
+    $destination = Join-Path $GuestFolder $name
+    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+        Write-Warning "$name is not on the host ($SourcePath). Download it with Host Console step 2, then run this step again."
+        return
+    }
+    $sizeGB = [math]::Round((Get-Item -LiteralPath $SourcePath).Length / 1GB, 1)
+    Write-Host "  $name ($sizeGB GB) - this can take several minutes" -ForegroundColor Cyan
+    try {
+        Copy-VMFile -Name $VMName -SourcePath $SourcePath -DestinationPath $destination -CreateFullPath -FileSource Host -ErrorAction Stop
+        Write-Host "    Copied to $destination in $VMName" -ForegroundColor Green
+    }
+    catch {
+        if ($_.Exception.Message -match '0x80070050|file exists') {
+            Write-Host "    Already in $destination in $VMName - skipped. If an earlier copy was interrupted, delete that file in $VMName and run this step again." -ForegroundColor Yellow
+        }
+        else {
+            Write-Warning "$name was not copied into ${VMName}: $($_.Exception.Message) Check the free space on its C: drive and run this step again."
+        }
+    }
+}
+
 foreach ($VMName in $CopyPlan.Keys) {
     $Filter = $CopyPlan[$VMName]
     Write-Host "Copying $Filter to $VMName" -ForegroundColor Cyan
@@ -99,6 +140,13 @@ foreach ($VMName in $CopyPlan.Keys) {
             -CreateFullPath -FileSource Host -Force
     }
     Copy-ALFGuestConsoleShortcut $VMName $GuestFolder ($GuestLaunchers[$VMName])
+    $Images = @($GuestImageFiles[$VMName] | Where-Object { $_ })
+    if ($CopyServerVhd) {
+        foreach ($Image in $Images) { Copy-ALFGuestImage $VMName $Image $GuestFolder }
+    }
+    elseif ($Images.Count) {
+        Write-Host "  Evaluation VHDX not copied (optional - tick the box on Host Console step 8, or run with -CopyServerVhd)" -ForegroundColor Gray
+    }
 }
 
 Write-Host "Done. Inside the VM the scripts are in $GuestFolder" -ForegroundColor Green

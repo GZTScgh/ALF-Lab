@@ -136,7 +136,7 @@ function Remove-GuestTargetVersion {
 function Start-GuestDeploymentTroubleshooter {
     $path = Join-Path $Here 'ALFDeploymentTroubleshooter.ps1'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        Write-GuestLog 'ALFDeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy scripts) again in the Host Console to deliver it.'
+        Write-GuestLog 'ALFDeploymentTroubleshooter.ps1 is not in this folder. Run step 8 (Copy files) again in the Host Console to deliver it.'
         return
     }
     try {
