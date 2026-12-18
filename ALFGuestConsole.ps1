@@ -1,9 +1,12 @@
-# Version: ALF Lab Builder 2.2.01
+# Version: ALF Lab Builder 2.2.02
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.01'
+$ALFVersion = '2.2.02'
 $Here = $PSScriptRoot
+#Lab VM names shown on the cards - the admin station name is filled in by the Planning Console's "Roll out scripts"
+$DCName = 'ContosoDC1'
+$AdminStationName = '{{AdminStationName}}'
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
 }
@@ -43,8 +46,11 @@ function Get-GuestTasks([string]$GuestRole) {
             )
         }
         'Admin' {
+            $bullet = [char]0x2022
             @(
-                [pscustomobject]@{ Id='Configure'; Script='08adm.Admin-Configure.ps1'; Needs=@(); Title='Configure the admin station'; Text='Set networking, install management tools and join the domain. Restart afterward.' }
+                [pscustomobject]@{ Id='Configure'; Script='08adm.Admin-Configure.ps1'; Needs=@()
+                    Title="Configure this admin station - $AdminStationName - (wait until the domain on $DCName has been created)"
+                    Text="$bullet Set networking`n$bullet Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$bullet Change the name, join the domain - Restart." }
             )
         }
         'Node' {

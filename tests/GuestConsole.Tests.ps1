@@ -36,8 +36,8 @@ foreach ($name in 'why','learn','check','confirm') { Assert (-not $row.FindName(
 Set-GuestCardState $card (New-ALFGuestCheck 'NotDone' '')
 Assert ([string]::IsNullOrEmpty($card.statusDetail.Text)) 'Clearing a script problem removes its stale detail.'
 $card.num.Text = '2'
-$card.title.Text = 'Configure the admin station'
-$card.desc.Text = 'Set networking, install management tools and join the domain. Restart afterward.'
+$card.title.Text = 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)'
+$card.desc.Text = "$([char]0x2022) Set networking`n$([char]0x2022) Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$([char]0x2022) Change the name, join the domain - Restart."
 $card.script.Text = '08adm.Admin-Configure.ps1'
 $card.status.Text = 'Needs attention'
 $card.statusDetail.Text = 'Restart required to finish the computer name change.'
@@ -60,6 +60,12 @@ foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=1}, @{Role='Nod
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
+$nameAssigns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$DCName', '$AdminStationName' })
+Assert (($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$AdminStationName' }).Right.Extent.Text -eq "'{{AdminStationName}}'" -and ($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$DCName' }).Right.Extent.Text -eq "'ContosoDC1'") 'The console takes the admin station name from rollout and uses the lab DC name.'
+$DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'
+$adminCard = Get-GuestTasks Admin | Select-Object -First 1
+Assert ($adminCard.Title -ceq 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)' -and ($adminCard.Text -split "`n").Count -eq 3 -and $adminCard.Text -match 'Hyper-V, Failover Cluster, AD, DNS, Group Policy' -and $adminCard.Text -match 'join the domain - Restart\.$') 'The admin card names both VMs and lists its three parts as bullets.'
+Remove-Variable DCName, AdminStationName
 $dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-GuestDestructiveDialog' }, $true)[0]
 . ([scriptblock]::Create($dialogFn.Extent.Text))
 $dialog = New-GuestDestructiveDialog 'AzL2104Node1'
@@ -219,7 +225,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.01'
+$Role = 'Node'; $ALFVersion = '2.2.02'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {

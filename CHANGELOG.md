@@ -2,12 +2,15 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.01).
+collects a set of changes and stays the same until the next version is started (now 2.2.02).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 and 2.2.01. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.01 is 2201). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00, 2.2.01 and 2.2.02. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.02 is 2202). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.02
+- **Admin Station Console step 1** is now titled *Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)*, with the planned admin station name filled in by **Roll out scripts**. Its text is three bullets: *Set networking*, *Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)*, *Change the name, join the domain - Restart.* Script 08adm is unchanged.
 
 ## 2.2.01
 - **Host Console step 1 text** is now three bullets: *Attempt optional time zone change (fall back to Eastern Standard Time if any failure)*, *Confirm Hyper-V capable - stops unless you type YES*, *Bring the 1 TB data disk online as F: and create F:\VMs*.
