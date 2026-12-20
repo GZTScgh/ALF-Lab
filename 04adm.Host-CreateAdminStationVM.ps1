@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.02   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.03   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 04adm.Host-CreateAdminStationVM.ps1
 # Creates the admin station VM from the Server 2025 evaluation VHDX
 #
@@ -85,5 +85,5 @@ Start-VM -Name $VMName
 Get-VM -Name $VMName | Format-Table Name, State, Generation, ProcessorCount, @{n='MemoryGB';e={$_.MemoryStartup/1GB}} -AutoSize
 Write-Host "Admin station VM created." -ForegroundColor Green
 Write-Host "Next: vmconnect localhost $VMName  - finish first-boot setup and set the Administrator password" -ForegroundColor Green
-Write-Host "Configure it with 08adm.Admin-Configure.ps1 AFTER the domain controller is ready (scripts 06dc, 07dc and 08dc)." -ForegroundColor Green
+Write-Host "Configure it with the ALF Admin Console (or 08adm.Admin-Configure.ps1): the tools step can run now; networking and the domain join need the domain controller ready (scripts 06dc, 07dc and 08dc)." -ForegroundColor Green
 ################

@@ -108,7 +108,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01','2.2.02') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -116,13 +116,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.02' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.03' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.02' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.03' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.02' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.03' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'
@@ -257,12 +257,25 @@ try {
     $script:ModuleInstalled=$false
     Assert ((Get-ALFGuestTaskCheck $artifactsTask DC $folder).State -eq 'NotDone') 'Missing AD preparation module is not done.'
     $script:Computer.Name='ContosoADM1'; $script:Computer.Domain='contosolab.local'; $script:IP='10.44.0.11'; $script:DNS=@('10.44.0.10')
-    $adminTask=@{Id='Configure';Script='08adm.Admin-Configure.ps1'}
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'Done') 'Admin completion includes actual management tools and domain membership.'
+    $toolsTask=@{Id='Tools';Script='08adm.Admin-Configure.ps1'}
+    $adminNetTask=@{Id='Network';Script='08adm.Admin-Configure.ps1'}
+    $identityTask=@{Id='Identity';Script='08adm.Admin-Configure.ps1'}
+    Assert ((Get-ALFGuestTaskCheck $toolsTask Admin $folder).State -eq 'Done' -and (Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'Done' -and (Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'Done') 'All three admin steps are detected on a finished admin station.'
     $script:ToolsInstalled=$false
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'NotDone') 'Missing admin tools prevent false completion.'
-    $script:ToolsInstalled=$true; $script:SecureChannel=$false
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'Attention') 'Pending/broken domain connectivity does not falsely complete admin setup.'
+    Assert ((Get-ALFGuestTaskCheck $toolsTask Admin $folder).State -eq 'NotDone' -and (Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'Done') 'Missing admin tools only affect the tools step.'
+    $script:ToolsInstalled=$true
+    $script:Computer.Name='WIN-NEW'; $script:Computer.PartOfDomain=$false; $script:Computer.Domain='WORKGROUP'; $script:PendingName='WIN-NEW'
+    $netCheck = Get-ALFGuestTaskCheck $adminNetTask Admin $folder
+    Assert ($netCheck.State -eq 'Done' -and $netCheck.Detail -eq '10.44.0.11/24' -and (Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'NotDone') 'Networking is done before the rename and join; identity is not.'
+    $script:PendingName='ContosoADM1'
+    $idCheck = Get-ALFGuestTaskCheck $identityTask Admin $folder
+    Assert ($idCheck.State -eq 'Attention' -and $idCheck.RestartRequired -and -not $idCheck.RunAllowed) 'After the rename and join, identity asks for the restart.'
+    $script:Computer.Name='ContosoADM1'; $script:PendingName='ContosoADM1'
+    Assert ((Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'NotDone') 'The right name without the domain join is not done.'
+    $script:Computer.PartOfDomain=$true; $script:Computer.Domain='contosolab.local'; $script:DNS=@('10.44.0.99')
+    Assert ((Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'NotDone') 'DNS that does not point to the DC leaves networking not done.'
+    $script:DNS=@('10.44.0.10'); $script:SecureChannel=$false
+    Assert ((Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'Attention') 'Pending/broken domain connectivity does not falsely complete admin setup.'
     $arcTask=@{Id='Arc';Script='14.Node-ArcRegister.ps1'}
     Assert ((Get-ALFGuestTaskCheck $arcTask Node $folder).State -eq 'Done') 'Arc requires bootstrap success and a matching connected agent.'
     $script:Agent.resourceName='OldNodeName'

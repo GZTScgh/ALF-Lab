@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.2.02
+# Version: ALF Lab Builder 2.2.03
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -150,13 +150,16 @@ function Test-ALFGuestSameSet($Actual, $Expected) {
 }
 
 function Get-ALFGuestNetworkCheck($Config) {
-    $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
-    if ($computer.Name -ine $Config.Name) {
-        $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
-        if ($pending.ComputerName -ieq $Config.Name) {
-            return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change.' $false $true
+    #No Name: check the network only (the admin station sets its name in a later step)
+    if ($Config.Name) {
+        $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        if ($computer.Name -ine $Config.Name) {
+            $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
+            if ($pending.ComputerName -ieq $Config.Name) {
+                return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change.' $false $true
+            }
+            return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
         }
-        return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
     }
     $adapter = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Name -eq $Config.Alias)
     if ($adapter.Count -ne 1) { return New-ALFGuestCheck 'NotDone' "Adapter $($Config.Alias) is not configured." }
@@ -179,7 +182,7 @@ function Get-ALFGuestNetworkCheck($Config) {
             return New-ALFGuestCheck 'NotDone' 'DNS client does not point to the lab DC.'
         }
     }
-    return New-ALFGuestCheck 'Done' "$($Config.Name) | $($Config.IP)/$($Config.Prefix)"
+    return New-ALFGuestCheck 'Done' "$(if ($Config.Name) { "$($Config.Name) | " })$($Config.IP)/$($Config.Prefix)"
 }
 
 function Get-ALFGuestForestCheck([string]$Folder) {
@@ -269,23 +272,37 @@ function Get-ALFGuestTaskCheck($Task, [string]$Role, [string]$Folder) {
                 if (-not $modules) { return New-ALFGuestCheck 'NotDone' 'AD preparation module is not installed.' }
                 return New-ALFGuestCheck 'Done' 'AD preparation module installed. OU/account creation remains optional.'
             }
-            'Admin/Configure' {
-                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('NewName', 'IPAddress', 'Prefix', 'Gateway', 'DNSServer', 'NicName', 'DomainName', 'Tools')
-                $network = Get-ALFGuestNetworkCheck @{ Name=$c.NewName; IP=$c.IPAddress; Prefix=$c.Prefix; Gateway=$c.Gateway; Alias=$c.NicName; DNS=$c.DNSServer }
-                if ($network.State -ne 'Done') { return $network }
-                $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+            'Admin/Tools' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('Tools')
                 $features = @(Get-WindowsFeature -Name $c.Tools -ErrorAction Stop)
                 if (@($features | Where-Object { "$($_.InstallState)" -eq 'InstallPending' }).Count) {
                     return New-ALFGuestCheck 'Attention' 'Restart required to finish management tools.' $false $true
                 }
-                if (-not $computer.PartOfDomain -or $computer.Domain -ine $c.DomainName -or
-                    $features.Count -ne $c.Tools.Count -or @($features | Where-Object { -not $_.Installed }).Count) {
-                    return New-ALFGuestCheck 'NotDone' 'Domain membership or management tools are incomplete.'
+                if ($features.Count -ne $c.Tools.Count -or @($features | Where-Object { -not $_.Installed }).Count) {
+                    return New-ALFGuestCheck 'NotDone' 'Management tools are not all installed.'
                 }
+                return New-ALFGuestCheck 'Done' 'Management tools installed.'
+            }
+            'Admin/Network' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('IPAddress', 'Prefix', 'Gateway', 'DNSServer', 'NicName')
+                return Get-ALFGuestNetworkCheck @{ IP=$c.IPAddress; Prefix=$c.Prefix; Gateway=$c.Gateway; Alias=$c.NicName; DNS=$c.DNSServer }
+            }
+            'Admin/Identity' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('NewName', 'DomainName')
+                $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+                $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
+                $joined = $computer.PartOfDomain -and $computer.Domain -ieq $c.DomainName
+                if ($computer.Name -ine $c.NewName) {
+                    if ($pending.ComputerName -ieq $c.NewName) {
+                        return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change and domain join.' $false $true
+                    }
+                    return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
+                }
+                if (-not $joined) { return New-ALFGuestCheck 'NotDone' "Not joined to $($c.DomainName) yet." }
                 if (-not (Test-ComputerSecureChannel -ErrorAction Stop)) {
                     return New-ALFGuestCheck 'Attention' 'Domain connection is not ready; restart or check DC connectivity.'
                 }
-                return New-ALFGuestCheck 'Done' 'Name, networking, domain join and management tools detected.'
+                return New-ALFGuestCheck 'Done' "$($c.NewName) joined to $($c.DomainName)."
             }
             'Node/Configure' {
                 $clusterPresent = Test-Path 'HKLM:\Cluster' -ErrorAction Stop
@@ -364,7 +381,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'

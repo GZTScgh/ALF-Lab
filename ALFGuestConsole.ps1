@@ -1,12 +1,12 @@
-# Version: ALF Lab Builder 2.2.02
+# Version: ALF Lab Builder 2.2.03
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.02'
+$ALFVersion = '2.2.03'
 $Here = $PSScriptRoot
-#Lab VM names shown on the cards - the admin station name is filled in by the Planning Console's "Roll out scripts"
+#Lab names shown on the cards - the domain is filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
-$AdminStationName = '{{AdminStationName}}'
+$DomainName = '{{DomainFqdn}}'
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
 }
@@ -48,9 +48,16 @@ function Get-GuestTasks([string]$GuestRole) {
         'Admin' {
             $bullet = [char]0x2022
             @(
-                [pscustomobject]@{ Id='Configure'; Script='08adm.Admin-Configure.ps1'; Needs=@()
-                    Title="Configure this admin station - $AdminStationName - (wait until the domain on $DCName has been created)"
-                    Text="$bullet Set networking`n$bullet Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$bullet Change the name, join the domain - Restart." }
+                [pscustomobject]@{ Id='Tools'; Script='08adm.Admin-Configure.ps1'; Part='Tools'; Needs=@()
+                    Title='Configure Admin Station tools'
+                    Text="$bullet Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)"
+                    NoteAfter="Wait until $DCName has been configured with AD and DNS before continuing." }
+                [pscustomobject]@{ Id='Network'; Script='08adm.Admin-Configure.ps1'; Part='Network'; Needs=@('Tools')
+                    Title='Configure Admin Station networking'
+                    Text="$bullet Set static IP address, gateway, DNS" }
+                [pscustomobject]@{ Id='Identity'; Script='08adm.Admin-Configure.ps1'; Part='Identity'; Needs=@('Network')
+                    Title='Configure Admin Station identity'
+                    Text="$bullet Change the computer name`n$bullet Join the domain: $DomainName`n$bullet Restart" }
             )
         }
         'Node' {
@@ -421,6 +428,7 @@ function Start-GuestStep([string]$Id) {
             $target = ConvertTo-ALFGuestTargetVersion $script:NodeTargetVersion
             $argList += " -TargetSolutionVersionOverride `"$target`""
         }
+        if ($Role -eq 'Admin' -and $task.Part) { $argList += " -Part $($task.Part)" }
         $process = Start-Process powershell.exe -ArgumentList $argList -WorkingDirectory $Here -PassThru -ErrorAction Stop
         $script:Processes[$Id] = $process
         $script:Records[$Id].ProcessId = $process.Id
@@ -603,38 +611,72 @@ $NodeDetailsXaml = @'
   </Border>
 </Grid>
 '@
-$AdminToolsXaml = @'
+#Admin cards 4-6: optional, numbered after the setup steps. They have no status and do not change the setup step count.
+$AdminWacXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,2,0,6">
-  <StackPanel>
-    <TextBlock Text="Windows Admin Center and Azure CLI (optional)" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#0B5394"/>
-    <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
-               Text="Windows Admin Center 2611 adds virtualization mode (vMode) for managing Hyper-V hosts and VMs. Read what's new, download the installer, or install the Azure CLI with winget. These extras do not change the setup step status."/>
-    <WrapPanel>
-      <Button Name="btnWacWhatsNew" Content="WAC 2611: what's new" Width="190" Height="30" Margin="0,0,8,6"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Windows Admin Center" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer."/>
+      <Button Name="btnWacWhatsNew" Content="WAC 2611: what's new" Width="190" Height="30" HorizontalAlignment="Left" Margin="0,0,0,6"
               ToolTip="Open the Windows Admin Center 2611 announcement (virtualization mode is now generally available) in the browser."/>
-      <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" Margin="0,0,8,6"
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6"
+                 Text="Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server."/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6" Text="Download the installer and install WAC A-mode."/>
+      <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" HorizontalAlignment="Left"
               ToolTip="Open https://aka.ms/DownloadWAC in the browser to download the latest Windows Admin Center installer."/>
-      <Button Name="btnAzureCli" Content="Install Azure CLI (winget)" Width="220" Height="30" Margin="0,0,8,6"
+    </StackPanel>
+  </Grid>
+</Border>
+'@
+$AdminCliXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Azure CLI" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="Azure CLI can optionally be used on an Admin station for issuing commands to Azure portal."/>
+      <Button Name="btnAzureCli" Content="Install Azure CLI (winget)" Width="220" Height="30" HorizontalAlignment="Left"
               ToolTip="Install the Azure CLI with winget in its own PowerShell window. Needs internet access."/>
-    </WrapPanel>
-    <TextBox Name="txtAdminLinks" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
-             FontFamily="Consolas" FontSize="13" TextWrapping="Wrap" Foreground="Gray"/>
-  </StackPanel>
+    </StackPanel>
+  </Grid>
 </Border>
 '@
 $AdminDeployXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,2,0,6">
-  <StackPanel>
-    <TextBlock Text="Watch the Azure Local deployment" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#0B5394"/>
-    <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
-               Text="After you start the deployment in the Azure portal, open the troubleshooter to find the deployment logs on the nodes, see whether they are still being written, and tell a deployment that is progressing from one that has stalled. It only reads from the nodes and does not change the setup step status."/>
-    <WrapPanel>
-      <Button Name="btnDeployTroubleshooter" Content="Open deployment troubleshooter" Width="260" Height="30" Margin="0,0,8,6"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Monitor the Azure Local deployment" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="Once a deployment is started, progress of actions on the candidate nodes can be monitored with the &quot;Azure Local Deployment Troubleshooter&quot;, which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues."/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6" Text="This read-only tool does not change any setup steps."/>
+      <Button Name="btnDeployTroubleshooter" Content="Open deployment troubleshooter" Width="260" Height="30" HorizontalAlignment="Left"
               ToolTip="Open the deployment troubleshooter in its own window. It connects to a node with PowerShell remoting (sign in as the node's local administrator)."/>
-    </WrapPanel>
-  </StackPanel>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
+#Shown between the tools step and the networking step of the Admin console
+$AdminWaitXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
+  <TextBlock Name="text" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#5C4100"/>
 </Border>
 '@
 $Brush = New-Object Windows.Media.BrushConverter
@@ -663,13 +705,18 @@ foreach ($task in $Tasks) {
     $card.num.Text = "$count"
     $card.title.Text = $task.Title
     $card.desc.Text = $task.Text
-    $card.script.Text = $task.Script
+    $card.script.Text = if ($task.Part) { "$($task.Script) -Part $($task.Part)" } else { $task.Script }
     $id = $task.Id
     $path = Join-Path $Here $task.Script
     $card.run.Add_Click({ Start-GuestStep $id }.GetNewClosure())
     $card.open.Add_Click({ Start-Process notepad.exe -ArgumentList "`"$path`"" }.GetNewClosure())
     $script:Cards[$id] = $card
     $ui.panelTasks.Children.Add($row) | Out-Null
+    if ($task.NoteAfter) {
+        $note = [Windows.Markup.XamlReader]::Parse($AdminWaitXaml)
+        $note.FindName('text').Text = $task.NoteAfter
+        $ui.panelTasks.Children.Add($note) | Out-Null
+    }
 }
 if ($Role -eq 'Node') {
     $details = [Windows.Markup.XamlReader]::Parse($NodeDetailsXaml)
@@ -683,16 +730,23 @@ if ($Role -eq 'Node') {
     $ui.panelTasks.Children.Add($details) | Out-Null
 }
 if ($Role -eq 'Admin') {
-    $adminTools = [Windows.Markup.XamlReader]::Parse($AdminToolsXaml)
-    foreach ($name in 'btnWacWhatsNew','btnWacDownload','btnAzureCli','txtAdminLinks') { $ui[$name] = $adminTools.FindName($name) }
-    $ui.txtAdminLinks.Text = "WAC 2611 what's new: $($AdminLinks.WacWhatsNew)`r`nWAC download:         $($AdminLinks.WacDownload)`r`nAzure CLI:            $AzureCliWinget"
+    $adminWac = [Windows.Markup.XamlReader]::Parse($AdminWacXaml)
+    $adminCli = [Windows.Markup.XamlReader]::Parse($AdminCliXaml)
+    $adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
+    foreach ($optional in $adminWac, $adminCli, $adminDeploy) {
+        $count++
+        $optional.FindName('num').Text = "$count"
+    }
+    $ui.btnWacWhatsNew = $adminWac.FindName('btnWacWhatsNew')
+    $ui.btnWacDownload = $adminWac.FindName('btnWacDownload')
+    $ui.btnAzureCli = $adminCli.FindName('btnAzureCli')
+    $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
     $ui.btnWacWhatsNew.Add_Click({ Open-GuestLink "the Windows Admin Center 2611 announcement" $AdminLinks.WacWhatsNew })
     $ui.btnWacDownload.Add_Click({ Open-GuestLink 'the Windows Admin Center download' $AdminLinks.WacDownload })
     $ui.btnAzureCli.Add_Click({ Start-GuestAzureCliInstall })
-    $ui.panelTasks.Children.Add($adminTools) | Out-Null
-    $adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
-    $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
     $ui.btnDeployTroubleshooter.Add_Click({ Start-GuestDeploymentTroubleshooter })
+    $ui.panelTasks.Children.Add($adminWac) | Out-Null
+    $ui.panelTasks.Children.Add($adminCli) | Out-Null
     $ui.panelTasks.Children.Add($adminDeploy) | Out-Null
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })

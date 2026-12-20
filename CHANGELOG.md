@@ -2,12 +2,22 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.02).
+collects a set of changes and stays the same until the next version is started (now 2.2.03).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00, 2.2.01 and 2.2.02. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.02 is 2202). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.03. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.03 is 2203). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.03
+- **Admin Station Console: three setup steps instead of one** (replaces the 2.2.02 step 1 card):
+  - **1. Configure Admin Station tools** - *Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)*. Followed by a yellow note: *Wait until ContosoDC1 has been configured with AD and DNS before continuing.*
+  - **2. Configure Admin Station networking** - *Set static IP address, gateway, DNS*.
+  - **3. Configure Admin Station identity** - *Change the computer name*, *Join the domain: contosolab.local* (the planned domain, filled in by **Roll out scripts**), *Restart*.
+  - Each step runs one part of `08adm.Admin-Configure.ps1`, which gains `-Part Tools|Network|Identity` (the card shows it; the step runner accepts `-Part` only for 08adm). Without `-Part` the script still does all three, now in the order tools, networking, identity. The tools part does not need the domain controller.
+  - Status is detected per step: installed features; IP, gateway and DNS (checked before the rename); computer name and domain membership, with *Restart required* after the join. Saved progress for the old single *Configure* step is not carried over; the new steps detect their state from the admin station.
+- **Admin Station Console optional cards 4-6**, numbered after the setup steps and with no status: **4. Windows Admin Center** (A-mode and V-mode in one installer, only A-mode for Azure Local; **WAC 2611: what's new** and **Download Windows Admin Center**), **5. Azure CLI** (**Install Azure CLI (winget)**) and **6. Monitor the Azure Local deployment** (**Open deployment troubleshooter**). They replace the *Windows Admin Center and Azure CLI* panel and the *Watch the Azure Local deployment* card. The panel's box of copyable links is gone; when a browser cannot open, the log still shows the link.
+- Script 04adm's closing message says the tools step can run before the domain controller is ready.
 
 ## 2.2.02
 - **Admin Station Console step 1** is now titled *Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)*, with the planned admin station name filled in by **Roll out scripts**. Its text is three bullets: *Set networking*, *Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)*, *Change the name, join the domain - Restart.* Script 08adm is unchanged.
