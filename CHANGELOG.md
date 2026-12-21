@@ -2,12 +2,20 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.03).
+collects a set of changes and stays the same until the next version is started (now 2.2.04).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.03. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.03 is 2203). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.04. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.04 is 2204). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.04
+- **Admin Station Console step 3** is titled *Configure Admin Station identity - ContosoADM1*, with the planned admin station name filled in by **Roll out scripts**.
+- **Admin Station Console step 5 (Azure CLI) is a step card like steps 1-3:** **Run** and **Open script** on the right, and a status that detects whether the Azure CLI is installed and shows its version (*Azure CLI 2.x.y installed*, or *Not installed (optional)*). Run starts the new `08adm.Admin-InstallAzureCli.ps1` (delivered by Host Console step 8 with the other `*.Admin-*.ps1` scripts), which installs the Azure CLI with winget, stops with the version if it is already installed, and fails with the MSI link if winget is not available. The status check does not start `az`: it looks for `az.cmd` in the standard install folders or the machine PATH and reads the version from the Windows installed-programs entry. Step 5 is optional, so the header still counts only steps 1-3. The inline **Install Azure CLI (winget)** button is gone.
+- **Admin Station Console step 4 downloads Windows Admin Center with BITS**, like the Host Console's VHDX and ISO downloads. **Download Windows Admin Center** starts a background BITS job from `https://aka.ms/DownloadWAC` into the user's Downloads folder, keeping Microsoft's file name (`WindowsAdminCenter2611.exe`). A status on the right shows *Not downloaded*, *Downloading* with the percentage and a progress bar, *Done* with the file name, or *Failed*. While the job runs the button reads **Stop download**. The job survives closing the console and is picked up again on the next start. The file is saved as `.download` and renamed when complete; anything under 50 MB counts as a failed download. If an installer is already in Downloads, the button asks before downloading again. There is no direct-download fallback: on failure the log shows the link to open in a browser.
+- **Admin Station Console domain note:** *Wait until ContosoDC1 has been configured with AD and DNS before continuing.* now follows step 2 (it followed step 1) and checks the domain on every status refresh. It asks ContosoDC1 at its planned IP whether LDAP (389) and DNS (53) answer and whether its DNS has the planned domain's domain controller record. Yellow until then, grey once the domain is detected, with a second line saying what was found or what is missing. It never blocks a step. A DC that does not answer costs at most 0.3 seconds per check.
+- **Microsoft NDIS Capture off on the lab switches:** script 03 (Host Console step 5) turns the Microsoft NDIS Capture switch extension off on InternalSwitchNAT and StorageSwitch. Hyper-V turns it on for every new switch, but the lab only needs it for packet captures. Running step 5 again also turns it off on switches created by an earlier release. To capture lab traffic later, set `$NdisCapture = $true` at the top of script 03 and run it again.
+- **Host Console step 3 Open page** now opens Microsoft's [OS image tracking table](https://github.com/Azure-Samples/AzureLocal/blob/main/os-image/os-image-tracking-table.md) (every Azure Local solution version with its OS image download link) instead of the Azure portal's Azure Local *Get started* page. The link is `$AzureLocalPage` in script 01, which also opens it if `$AzureLocalIsoUrl` is ever blank.
 
 ## 2.2.03
 - **Admin Station Console: three setup steps instead of one** (replaces the 2.2.02 step 1 card):

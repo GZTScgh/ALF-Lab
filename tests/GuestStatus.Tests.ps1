@@ -108,7 +108,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01','2.2.02') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01','2.2.02','2.2.03') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -116,13 +116,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.03' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.04' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.03' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.04' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.03' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.04' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'
@@ -150,6 +150,7 @@ try {
     function Get-DnsClientServerAddress { param($InterfaceIndex,$AddressFamily,$ErrorAction) [pscustomobject]@{ServerAddresses=$script:DNS} }
     function Get-ItemProperty {
         param($Path,$ErrorAction)
+        if ("$Path" -match 'Uninstall') { return $script:CliEntries }
         if ($Path -like '*ComputerName') { return [pscustomobject]@{ComputerName=$script:PendingName} }
         return [pscustomobject]@{fDenyTSConnections=0}
     }
@@ -276,6 +277,67 @@ try {
     Assert ((Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'NotDone') 'DNS that does not point to the DC leaves networking not done.'
     $script:DNS=@('10.44.0.10'); $script:SecureChannel=$false
     Assert ((Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'Attention') 'Pending/broken domain connectivity does not falsely complete admin setup.'
+    $script:SecureChannel=$true
+    #Domain note on the Admin console: a real TCP check, then the domain check with the network mocked
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start(); $openPort = $listener.LocalEndpoint.Port
+    try { Assert (Test-ALFGuestTcpPort '127.0.0.1' $openPort) 'A listening port answers.' } finally { $listener.Stop() }
+    Assert (-not (Test-ALFGuestTcpPort '127.0.0.1' $openPort 200)) 'A closed port does not answer.'
+    & {
+        function Test-ALFGuestTcpPort { param($Address, $Port, $TimeoutMs) $script:Probed += "$Address`:$Port"; $Port -in $script:OpenPorts }
+        function Resolve-DnsName {
+            param($Name, $Type, $Server, [switch]$TcpOnly, [switch]$DnsOnly, [switch]$QuickTimeout, $ErrorAction)
+            $script:DnsAsked = "$Name|$Type|$Server|$TcpOnly|$DnsOnly"
+            if (-not $script:HasSrv) { throw 'DNS name does not exist' }
+            [pscustomobject]@{ Type = 'SRV'; NameTarget = 'ContosoDC1.contosolab.local' }
+        }
+        foreach ($case in @(
+            @{ Open = @(); Srv = $true; Ready = $false; Detail = 'does not answer on LDAP \(port 389\)' },
+            @{ Open = @(389); Srv = $true; Ready = $false; Detail = 'does not answer on DNS \(port 53\)' },
+            @{ Open = @(389, 53); Srv = $false; Ready = $false; Detail = 'has no contosolab\.local domain controller record' },
+            @{ Open = @(389, 53); Srv = $true; Ready = $true; Detail = '^Detected: contosolab\.local answers on ContosoDC1 \(10\.44\.0\.10\)\.$' }
+        )) {
+            $script:OpenPorts = $case.Open; $script:HasSrv = $case.Srv; $script:Probed = @(); $script:DnsAsked = ''
+            $state = Get-ALFGuestDomainReady 'ContosoDC1' '10.44.0.10' 'contosolab.local'
+            Assert ($state.Ready -eq $case.Ready -and $state.Detail -match $case.Detail -and $script:Probed[0] -eq '10.44.0.10:389') "Domain check: $($case.Detail)"
+        }
+        Assert ($script:DnsAsked -eq '_ldap._tcp.dc._msdcs.contosolab.local|SRV|10.44.0.10|True|True') 'The domain check asks the DC itself for the domain controller locator record over TCP.'
+    }
+    #Azure CLI: az.cmd in a folder, the version from the installed-programs list (the newest entry if there are several)
+    $cliFolder = Join-Path $folder 'CLI2\wbin'
+    [void](New-Item -ItemType Directory -Path $cliFolder -Force)
+    $script:CliEntries = @([pscustomobject]@{DisplayName='Microsoft Azure CLI (64-bit)';DisplayVersion='2.94.1'}, [pscustomobject]@{DisplayName='Microsoft Azure CLI';DisplayVersion='2.67.0'}, [pscustomobject]@{DisplayName='Other';DisplayVersion='9.9'})
+    $cli = Get-ALFAzureCliInstall @('', (Join-Path $folder 'missing'), $cliFolder) @('HKLM:\Uninstall\*')
+    Assert (-not $cli.Path -and $cli.Version -eq '2.94.1' -and $cli.Registered) 'Without az.cmd the Azure CLI is listed but not found.'
+    [IO.File]::WriteAllText((Join-Path $cliFolder 'az.cmd'), '@echo off')
+    $cli = Get-ALFAzureCliInstall @((Join-Path $folder 'missing'), " $cliFolder ") @('HKLM:\Uninstall\*')
+    Assert ($cli.Path -eq (Join-Path $cliFolder 'az.cmd') -and $cli.Version -eq '2.94.1') 'az.cmd is found in any listed folder and the newest listed version is reported.'
+    $script:CliEntries = @()
+    $cli = Get-ALFAzureCliInstall @($cliFolder) @('HKLM:\Uninstall\*')
+    Assert ($cli.Path -and -not $cli.Version -and -not $cli.Registered) 'az.cmd without an installed-programs entry has no version.'
+    $cliTask = @{Id='AzureCli';Script='08adm.Admin-InstallAzureCli.ps1'}
+    #Windows Admin Center installer in Downloads: the newest WindowsAdminCenter*.exe/.msi that is big enough
+    $dlFolder = Join-Path $folder 'Downloads'
+    [void](New-Item -ItemType Directory -Path $dlFolder -Force)
+    Assert ($null -eq (Get-ALFGuestWacInstaller $dlFolder 1KB) -and $null -eq (Get-ALFGuestWacInstaller (Join-Path $folder 'missing') 1KB)) 'No installer in an empty or missing folder.'
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe.download'), [byte[]]::new(4KB))
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe'), [byte[]]::new(100))
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'Other.exe'), [byte[]]::new(4KB))
+    Assert ($null -eq (Get-ALFGuestWacInstaller $dlFolder 1KB)) 'A half-finished download, a tiny file and other programs are not the installer.'
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2511.msi'), [byte[]]::new(2KB))
+    (Get-Item (Join-Path $dlFolder 'WindowsAdminCenter2511.msi')).LastWriteTime = (Get-Date).AddDays(-30)
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe'), [byte[]]::new(2KB))
+    Assert ((Get-ALFGuestWacInstaller $dlFolder 1KB).Name -eq 'WindowsAdminCenter2611.exe') 'The newest installer is reported.'
+    foreach ($case in @(
+        @{ Cli = [pscustomobject]@{Path='C:\az.cmd';Version='2.94.1';Registered=$true}; State = 'Done'; Detail = 'Azure CLI 2.94.1 installed.' },
+        @{ Cli = [pscustomobject]@{Path='C:\az.cmd';Version='';Registered=$false}; State = 'Done'; Detail = 'Azure CLI (version not listed) installed.' },
+        @{ Cli = [pscustomobject]@{Path=$null;Version='2.94.1';Registered=$true}; State = 'Attention'; Detail = 'az.cmd was not found' },
+        @{ Cli = [pscustomobject]@{Path=$null;Version='';Registered=$false}; State = 'NotDone'; Detail = 'Not installed (optional).' }
+    )) {
+        $script:StubCli = $case.Cli
+        function Get-ALFAzureCliInstall { return $script:StubCli }
+        $check = Get-ALFGuestTaskCheck $cliTask Admin $folder
+        Assert ($check.State -eq $case.State -and $check.Detail -match [regex]::Escape($case.Detail) -and $check.RunAllowed) "Azure CLI status: $($case.State) shows '$($case.Detail)'."
+    }
     $arcTask=@{Id='Arc';Script='14.Node-ArcRegister.ps1'}
     Assert ((Get-ALFGuestTaskCheck $arcTask Node $folder).State -eq 'Done') 'Arc requires bootstrap success and a matching connected agent.'
     $script:Agent.resourceName='OldNodeName'

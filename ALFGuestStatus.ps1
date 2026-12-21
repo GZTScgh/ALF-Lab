@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.2.03
+# Version: ALF Lab Builder 2.2.04
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -141,6 +141,72 @@ function Get-ALFGuestTimeStatus {
         return $text
     }
     finally { $global:LASTEXITCODE = $previousExit }
+}
+
+#The signed-in user's Downloads folder (it can be moved, so read it from the user's shell folders first).
+function Get-ALFDownloadsFolder {
+    try {
+        $path = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction Stop).'{374DE290-123F-4565-9164-39C4925E467B}'
+        if ($path) { return [Environment]::ExpandEnvironmentVariables("$path") }
+    }
+    catch { }
+    return Join-Path $env:USERPROFILE 'Downloads'
+}
+
+#The newest Windows Admin Center installer in a folder (Admin console step 4). Anything smaller than MinBytes
+#is a web page saved by mistake, not the installer.
+function Get-ALFGuestWacInstaller([string]$Folder, [int64]$MinBytes = 50MB) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return $null }
+    return Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'WindowsAdminCenter*' -and $_.Extension -in '.exe', '.msi' -and $_.Length -ge $MinBytes } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+
+#True if a TCP port answers within the timeout. Used for quick reachability checks that must not hold up the console.
+function Test-ALFGuestTcpPort([string]$Address, [int]$Port, [int]$TimeoutMs = 300) {
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $connect = $client.ConnectAsync($Address, $Port)
+        return [bool]($connect.Wait($TimeoutMs) -and $client.Connected)
+    }
+    catch { return $false }
+    finally { $client.Dispose() }
+}
+
+#Is the lab domain ready on the domain controller? Asks the DC directly (its planned IP), so it works before this
+#guest's DNS points to it: LDAP (389) and DNS (53) answer, and the DC's DNS returns the domain's DC locator record.
+function Get-ALFGuestDomainReady([string]$DCName, [string]$DCIP, [string]$Domain, [int]$TimeoutMs = 300) {
+    if (-not (Test-ALFGuestTcpPort $DCIP 389 $TimeoutMs)) { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: $DCName ($DCIP) does not answer on LDAP (port 389)." } }
+    if (-not (Test-ALFGuestTcpPort $DCIP 53 $TimeoutMs)) { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: $DCName ($DCIP) does not answer on DNS (port 53)." } }
+    try {
+        $records = @(Resolve-DnsName -Name "_ldap._tcp.dc._msdcs.$Domain" -Type SRV -Server $DCIP -TcpOnly -DnsOnly -QuickTimeout -ErrorAction Stop)
+        if (-not @($records | Where-Object { "$($_.Type)" -eq 'SRV' }).Count) { throw 'no domain controller record' }
+    }
+    catch { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: DNS on $DCName ($DCIP) has no $Domain domain controller record." } }
+    return [pscustomobject]@{ Ready = $true; Detail = "Detected: $Domain answers on $DCName ($DCIP)." }
+}
+
+#Azure CLI on the admin station, read without starting az (that takes several seconds, and the console checks every 10).
+#az.cmd: the 64-bit MSI folder (winget installs the 64-bit MSI), the older 32-bit folder or the machine PATH.
+#Version: the Windows installed-programs entry whose name starts with "Microsoft Azure CLI".
+function Get-ALFAzureCliInstall([string[]]$Folders = $null, [string[]]$UninstallKeys = $null) {
+    if ($null -eq $Folders) {
+        $Folders = @(
+            @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Microsoft SDKs\Azure\CLI2\wbin' }) +
+            @("$([Environment]::GetEnvironmentVariable('Path', 'Machine'))" -split ';')
+        )
+    }
+    if ($null -eq $UninstallKeys) {
+        $UninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    }
+    $azPath = $null
+    foreach ($folder in @($Folders | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) {
+        $candidate = Join-Path $folder 'az.cmd'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) { $azPath = $candidate; break }
+    }
+    $entries = @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue | Where-Object { "$($_.DisplayName)" -like 'Microsoft Azure CLI*' })
+    $latest = $entries | Sort-Object { $v = $null; if ([version]::TryParse("$($_.DisplayVersion)", [ref]$v)) { $v } else { [version]'0.0' } } -Descending | Select-Object -First 1
+    return [pscustomobject]@{ Path = $azPath; Version = $(if ($latest) { "$($latest.DisplayVersion)" } else { '' }); Registered = $entries.Count -gt 0 }
 }
 
 function Test-ALFGuestSameSet($Actual, $Expected) {
@@ -304,6 +370,15 @@ function Get-ALFGuestTaskCheck($Task, [string]$Role, [string]$Folder) {
                 }
                 return New-ALFGuestCheck 'Done' "$($c.NewName) joined to $($c.DomainName)."
             }
+            'Admin/AzureCli' {
+                $cli = Get-ALFAzureCliInstall
+                if ($cli.Path) {
+                    $name = if ($cli.Version) { "Azure CLI $($cli.Version)" } else { 'Azure CLI (version not listed)' }
+                    return New-ALFGuestCheck 'Done' "$name installed."
+                }
+                if ($cli.Registered) { return New-ALFGuestCheck 'Attention' "Azure CLI $($cli.Version) is listed as installed, but az.cmd was not found. Run installs it again." }
+                return New-ALFGuestCheck 'NotDone' 'Not installed (optional).'
+            }
             'Node/Configure' {
                 $clusterPresent = Test-Path 'HKLM:\Cluster' -ErrorAction Stop
                 $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('AZLnodename', 'IPAddress', 'PrefixLength', 'Gateway', 'DNSServer1', 'InterfaceAlias', 'LocalAdminName', 'ExpectedDataDisks')
@@ -381,7 +456,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02', '2.2.03')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'

@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.03   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.04   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 05.Host-CopyScriptsToVM.ps1
 # Copies files from the host into the DC and admin station VMs (no clipboard or network needed):
 #   - Makes sure Hyper-V Time Synchronization is disabled in each VM
@@ -24,7 +24,7 @@ param([switch]$CopyServerVhd)
 #   because each node needs its own filled-in copy of 12.Node-Configure.ps1.
 $CopyPlan = [ordered]@{
     "ContosoDC1"           = "*.DC-*.ps1"       #domain controller scripts (06dc, 07dc, 08dc, 09dc)
-    "{{AdminStationName}}" = "*.Admin-*.ps1"    #admin station script (08adm) - name set in the Lab Builder
+    "{{AdminStationName}}" = "*.Admin-*.ps1"    #admin station scripts (08adm configure, optional Azure CLI install) - name set in the Lab Builder
 }
 
 $GuestLaunchers = @{

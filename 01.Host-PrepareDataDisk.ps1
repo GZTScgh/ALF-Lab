@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.03   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.04   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 01.Host-PrepareDataDisk.ps1
 # Prepares the lab host:
 #   1. Attempts the optional time-zone change (falls back to Eastern Standard Time if anything fails)
@@ -56,16 +56,16 @@ $ServerVhdPage = "https://www.microsoft.com/en-us/evalcenter/download-windows-se
 #Image 2 - Azure Local ISO (cluster nodes)
 #LEARN: aka.ms/hcireleaseimage/<release> points to the Azure Local ISO for that release.
 #       The release is the YYMM number chosen in the Lab Builder (2608 = August 2026).
-#       The portal route (Azure portal -> Azure Local -> Get started -> Download software)
-#       gives the same image. If $AzureLocalIsoUrl is ever blank, the script falls back to
-#       opening that portal page and waiting for you to download it in the browser.
+#       $AzureLocalPage is Microsoft's OS image tracking table (Azure-Samples on GitHub): every Azure Local
+#       solution version with its OS image download link. The Host Console's step 3 'Open page' opens it,
+#       and if $AzureLocalIsoUrl is ever blank this script opens it and waits for you to download the ISO.
 #       The download keeps Microsoft's file name (...LCM.12.<release>.x.y...iso); an ISO
 #       already in C:\ISO with that name for the same release is used as is - it is not
 #       downloaded again. $AzureLocalIso is only used if Microsoft's name can't be read.
 $AzureLocalImageRelease = "{{AzureLocalImageRelease}}"   #set in the Lab Builder (2601-2611)
 $AzureLocalIso    = "C:\ISO\AzureLocal-{{AzureLocalImageRelease}}.iso"
 $AzureLocalIsoUrl = "https://aka.ms/hcireleaseimage/{{AzureLocalImageRelease}}"
-$AzureLocalPage   = "https://portal.azure.com/#view/Microsoft_Azure_ArcCenterUX/ArcCenterMenuBlade/~/hciGetStarted"
+$AzureLocalPage   = "https://github.com/Azure-Samples/AzureLocal/blob/main/os-image/os-image-tracking-table.md"
 
 ####### End of variables ######################
 
@@ -302,7 +302,7 @@ elseif ($AzureLocalIsoUrl -match '^https://') {
     Get-LabFile -Url $AzureLocalIsoUrl -Destination $AzureLocalIso -Name "Azure Local $AzureLocalImageRelease ISO" -MinSizeGB 3
 }
 else {
-    Write-Host "    Sign in to the Azure portal -> Azure Local -> Get started -> Download software" -ForegroundColor Yellow
+    Write-Host "    In the OS image tracking table, open the download link for release $AzureLocalImageRelease" -ForegroundColor Yellow
     $AzureLocalIso = Wait-ForBrowserDownload -Page $AzureLocalPage -Pattern "*.iso" -Destination $AzureLocalIso `
         -Name "Azure Local ISO" -MinSizeGB 3 -KeepNameLike 'AzureLocal*.iso', "*.LCM.12.$AzureLocalImageRelease.*"
 }
