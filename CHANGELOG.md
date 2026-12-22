@@ -2,12 +2,15 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.05).
+collects a set of changes and stays the same until the next version is started (now 2.2.06).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.05. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.05 is 2205). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.06. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.06 is 2206). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.06
+- **Host Console step 10 says why a node is Not Synchronized.** When the scripts in the host's `C:\ISO` changed after the node's last verified delivery (for example after copying in a newer release), a third line names them: *Changed since: ALFGuestConsole.ps1 - run step 10*, or *Changed since: 8 files - run step 10* when more than two changed. The check is unchanged: Synchronized still means every delivered file matches the current host copy, so after any update run step 10 again. A node with no VM shows only *Absent*.
 
 ## 2.2.05
 - **Admin Station Console step 4: Open Downloads Folder** appears to the right of **Download Windows Admin Center** once the installer is in Downloads (status *Done*). It opens File Explorer in the Downloads folder with the installer selected, ready to run. It stays hidden before and during the download.

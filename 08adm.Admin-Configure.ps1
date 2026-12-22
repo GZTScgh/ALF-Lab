@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.05   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.06   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 08adm.Admin-Configure.ps1
 # Sets up the admin station in three parts (the ALF Admin Console runs each one from its own step):
 #   -Part Tools     1. Install the management tools (does not need the domain controller)

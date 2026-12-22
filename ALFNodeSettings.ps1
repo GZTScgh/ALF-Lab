@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.05
+﻿# Version: ALF Lab Builder 2.2.06
 # Shared host-only node selection, Azure Local image and Hyper-V capability helpers; never edits the Planning Console plan.
 
 #The Azure Local image release is the YYMM number from the Planning Console (2608 = the August 2026 release).
@@ -120,7 +120,7 @@ function Test-ALFNodeNames([string[]]$Names) {
 }
 
 #Suggests a name for an added node: the last name with its trailing number increased
-#(AzL2205Node2 -> AzL2205Node3), skipping names already in the list and staying within 15 characters.
+#(AzL2206Node2 -> AzL2206Node3), skipping names already in the list and staying within 15 characters.
 function Get-ALFNextNodeName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -141,7 +141,7 @@ function Join-ALFNodeNames([string[]]$Names) {
 }
 
 #The planned node names for the Planning Console's Number of Azure Local nodes (2-16):
-#NodeName1/NodeName2, then suggested names (AzL2205Node3, ...). Unfilled templates pass through unchanged.
+#NodeName1/NodeName2, then suggested names (AzL2206Node3, ...). Unfilled templates pass through unchanged.
 function Get-ALFPlannedNodeNames([string[]]$Names, [string]$Count) {
     if ("$($Names -join '')$Count" -match '\{\{') { return $Names }
     if ($Count -notmatch '^([2-9]|1[0-6])$') {
@@ -179,6 +179,7 @@ function Test-ALFNodeCopyList($CopyList) {
 
 #Host Console step 10 status for one node: "Synchronized" when the copies in the VM match the current scripts.
 #Shows the last verification in the host's local time; a receipt for another VM (recreated) counts as never. A node VM that does not exist is Absent.
+#When host scripts changed after the last verification, a third line names them (or counts them when there are more than two).
 function Get-ALFNodeDeliveryCheck([string]$NodeName, [string]$NodeFolder, [string]$ScriptFolder, [string]$VMId) {
     if (-not $VMId) { return @{ State = 'Attention'; Detail = "${NodeName}: Absent" } }
     $when = 'never'
@@ -190,14 +191,20 @@ function Get-ALFNodeDeliveryCheck([string]$NodeName, [string]$NodeFolder, [strin
         if ($receipt.NodeName -cne $NodeName -or $receipt.VMId -ne $VMId -or -not $receipt.VerifiedUtc) { return (& $missing) }
         $verified = if ($receipt.VerifiedUtc -is [datetime]) { $receipt.VerifiedUtc } else { [DateTime]::Parse("$($receipt.VerifiedUtc)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
         $when = $verified.ToLocalTime().ToString("yyyy-MM-dd 'at' HH:mm", [Globalization.CultureInfo]::InvariantCulture)
-        foreach ($pair in @(@('12.Node-Configure.ps1', 'TemplateHash'), @('11.Host-PrepareNodes.ps1', 'PrepareScriptHash'))) {
-            if ((Get-FileHash -LiteralPath (Join-Path $ScriptFolder $pair[0]) -Algorithm SHA256 -ErrorAction Stop).Hash -ne $receipt.($pair[1])) { return (& $missing) }
+        $changed = [Collections.Generic.List[string]]::new()
+        foreach ($pair in @(@('11.Host-PrepareNodes.ps1', 'PrepareScriptHash'), @('12.Node-Configure.ps1', 'TemplateHash'))) {
+            if ((Get-FileHash -LiteralPath (Join-Path $ScriptFolder $pair[0]) -Algorithm SHA256 -ErrorAction Stop).Hash -ne $receipt.($pair[1])) { $changed.Add($pair[0]) }
         }
         foreach ($name in '12.Node-Configure.ps1', '14.Node-ArcRegister.ps1', 'ALFGuestConsole.ps1', 'ALFGuestStepRunner.ps1', 'ALFGuestStatus.ps1', 'ALFGuestDisplay.ps1', 'Launch-ALFNodeConsole.cmd') {
             $entry = @($receipt.Files | Where-Object { $_.Name -ceq $name -and $_.Dest -ceq (Join-Path 'C:\ISO' $name) })
-            if ($entry.Count -ne 1 -or $entry[0].Dest -cne (Join-Path 'C:\ISO' $name)) { return (& $missing) }
             $sourceFolder = if ($name -eq '12.Node-Configure.ps1') { $NodeFolder } else { $ScriptFolder }
-            if ((Get-FileHash -LiteralPath (Join-Path $sourceFolder $name) -Algorithm SHA256 -ErrorAction Stop).Hash -ne $entry[0].Hash) { return (& $missing) }
+            if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $sourceFolder $name) -Algorithm SHA256 -ErrorAction Stop).Hash -ne $entry[0].Hash) {
+                if (-not $changed.Contains($name)) { $changed.Add($name) }
+            }
+        }
+        if ($changed.Count) {
+            $what = if ($changed.Count -le 2) { $changed -join ', ' } else { "$($changed.Count) files" }
+            return @{ State = 'Attention'; Detail = "${NodeName}: Not Synchronized`nCopies last verified: $when`nChanged since: $what - run step 10" }
         }
         return @{ State = 'Done'; Detail = "${NodeName}: Synchronized`nCopies last verified: $when" }
     }

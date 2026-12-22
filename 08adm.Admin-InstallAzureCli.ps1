@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.05   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.06   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 08adm.Admin-InstallAzureCli.ps1
 # Optional: installs the Azure CLI on the admin station with winget (ALF Admin Console step 5)
 #

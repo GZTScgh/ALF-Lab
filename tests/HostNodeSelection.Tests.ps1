@@ -261,13 +261,17 @@ try {
         $savedHash = ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash
         ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash = 'stale helper'
         $deliveryReceipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $deliveryReceiptPath
-        Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Both shared helpers are mandatory verified guest files.'
+        $helperCheck = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+        Assert ($helperCheck.State -eq 'Attention' -and $helperCheck.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: $name - run step 10") 'Both shared helpers are mandatory verified guest files, and the status names the one that differs.'
         ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash = $savedHash
     }
     $deliveryReceipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $deliveryReceiptPath
     Set-Content -LiteralPath (Join-Path $deliverySources 'Launch-ALFNodeConsole.cmd') -Value 'changed fixture'
     $stale = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
-    Assert ($stale.State -eq 'Attention' -and $stale.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal") 'Updated console files must invalidate old delivery receipts; the status still shows when the old copies were verified.'
+    Assert ($stale.State -eq 'Attention' -and $stale.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: Launch-ALFNodeConsole.cmd - run step 10") 'Updated console files must invalidate old delivery receipts; the status shows when the old copies were verified and which file changed.'
+    foreach ($name in '11.Host-PrepareNodes.ps1', 'ALFGuestConsole.ps1') { Add-Content -LiteralPath (Join-Path $deliverySources $name) -Value 'newer build' }
+    $stale = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+    Assert ($stale.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: 3 files - run step 10") 'More than two changed files are counted instead of listed.'
     Set-Content -LiteralPath $deliveryReceiptPath -Value '{broken'
     Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Corrupt receipts must fail closed.'
     $isoName = 'AzureLocal24H2.26100.32230.LCM.12.2609.0.3009.x64.en-us.iso'

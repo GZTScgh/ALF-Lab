@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.05   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.06   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # Azure-Prep.ps1
 # Quick Azure preparation for the Azure Local lab, using the values from the Lab Builder:
 #   -Step ResourceGroups : create the host VM and cluster resource groups (+ resource providers)
