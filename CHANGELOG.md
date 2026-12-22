@@ -2,12 +2,18 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.04).
+collects a set of changes and stays the same until the next version is started (now 2.2.05).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.04. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.04 is 2204). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.05. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.05 is 2205). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.05
+- **Admin Station Console step 4: Open Downloads Folder** appears to the right of **Download Windows Admin Center** once the installer is in Downloads (status *Done*). It opens File Explorer in the Downloads folder with the installer selected, ready to run. It stays hidden before and during the download.
+- **Host Console step 10 (Prepare the nodes)** has four bullets: *Targets the VM names applied in step 9: ...*, *Confirm Hyper-V Time Synchronization is disabled*, *Copy configuration script files into C:\ISO of each VM*, *Use "C:\ISO\Launch-ALFNodeConsole.cmd" in each node VM (SConfig option 15 to get PowerShell prompt)*. The long list of copied files is gone from the card.
+- **Host Console step 10 status is shorter:** two lines per node, *AzL2205Node1: Synchronized* (or *Not Synchronized*) and *Copies last verified: 2026-12-21 at 18:51*. The time is now the host's local time (it was the raw UTC timestamp). A node whose copies are out of date after a script update shows Not Synchronized with the time of the older copies; a node never verified (or a recreated VM) shows *never*; a node whose VM does not exist yet shows a single line, *AzL2205Node3: Absent*, as in step 9. The check itself is unchanged.
+- **Host Console step 9 status lists every planned node**, like step 10: *AzL2205Node1: Running*, *AzL2205Node3: Absent*, one line per node with its Hyper-V state (Running, Off, Saved...) or Absent. It used to show only a count (*2 of 4 node VMs found*) until all the VMs existed. Needs attention while some are absent, Done when all exist.
 
 ## 2.2.04
 - **Admin Station Console step 3** is titled *Configure Admin Station identity - ContosoADM1*, with the planned admin station name filled in by **Roll out scripts**.

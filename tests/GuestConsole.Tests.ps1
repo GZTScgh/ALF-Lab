@@ -236,7 +236,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.04'
+$Role = 'Node'; $ALFVersion = '2.2.05'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -413,7 +413,7 @@ $noteFns = @('Set-GuestDomainNote', 'Update-GuestDomainNote' | ForEach-Object { 
 Assert ($refreshBody.Contains('Update-GuestDomainNote') -and $noteFns -notmatch 'IsEnabled|RunAllowed|\.run\b') 'Each refresh rechecks the domain, and the note code never touches a Run button.'
 Assert (($script:AdminRunCards -join ',') -eq 'AzureCli,Identity,Network,Tools' -and $script:AdminCliRow.script.Text -eq '08adm.Admin-InstallAzureCli.ps1' -and $script:AdminCliRow.run.Content -eq 'Run' -and $script:AdminCliRow.open.Content -eq 'Open script') 'Azure CLI is a normal step card: Run and Open script on the right, its script named below the text.'
 $adminCards = [ordered]@{
-    Wac    = @{ Xaml = $AdminWacXaml; Title = 'Windows Admin Center'; Buttons = 'btnWacWhatsNew', 'btnWacDownload'; Text = @('Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer.', 'Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server.', 'Download the installer and install WAC A-mode.') }
+    Wac    = @{ Xaml = $AdminWacXaml; Title = 'Windows Admin Center'; Buttons = 'btnWacWhatsNew', 'btnWacDownload', 'btnWacFolder'; Text = @('Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer.', 'Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server.', 'Download the installer and install WAC A-mode.') }
     Deploy = @{ Xaml = $AdminDeployXaml; Title = 'Monitor the Azure Local deployment'; Buttons = @('btnDeployTroubleshooter'); Text = @('Once a deployment is started, progress of actions on the candidate nodes can be monitored with the "Azure Local Deployment Troubleshooter", which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues.', 'This read-only tool does not change any setup steps.') }
 }
 foreach ($key in $adminCards.Keys) {
@@ -424,9 +424,12 @@ foreach ($key in $adminCards.Keys) {
     $buttons = @($spec.Buttons | ForEach-Object { $cardRoot.FindName($_) })
     Assert ($cardRoot.FindName('num') -and $texts[0] -eq $spec.Title -and (($texts | Select-Object -Skip 1) -join '|') -eq ($spec.Text -join '|') -and @($buttons | Where-Object { -not $_ }).Count -eq 0) "Admin card '$($spec.Title)' has its number, title, text and buttons."
     if ($key -eq 'Wac') {
-        $positions = @($content | ForEach-Object { if ($_ -is [Windows.Controls.Button] -or $_ -is [Windows.Controls.ProgressBar]) { $_.Name } else { 'text' } })
+        $positions = @($content | ForEach-Object { if ($_ -is [Windows.Controls.Button] -or $_ -is [Windows.Controls.ProgressBar] -or $_ -is [Windows.Controls.StackPanel]) { $_.Name } else { 'text' } })
         $statusColumn = $cardRoot.Child.Children[2]
-        Assert (($positions -join ',') -eq 'text,text,btnWacWhatsNew,text,text,btnWacDownload,wacProgress' -and $buttons[0].Content -match '2611' -and $buttons[1].Content -eq 'Download Windows Admin Center' -and $cardRoot.FindName('wacProgress').Visibility -eq 'Collapsed') 'WAC: what''s new after the first sentence, download after the A-mode text, with a hidden progress bar under it.'
+        $rowNames = @($cardRoot.FindName('wacButtons').Children | ForEach-Object Name) -join ','
+        Assert (($positions -join ',') -eq 'text,text,btnWacWhatsNew,text,text,wacButtons,wacProgress' -and $rowNames -eq 'btnWacDownload,btnWacFolder' -and $buttons[0].Content -match '2611' -and $buttons[1].Content -eq 'Download Windows Admin Center' -and $cardRoot.FindName('wacProgress').Visibility -eq 'Collapsed') 'WAC: what''s new after the first sentence, download after the A-mode text, with a hidden progress bar under it.'
+        Assert ($buttons[2].Content -eq 'Open Downloads Folder' -and $buttons[2].Visibility -eq 'Collapsed' -and "$($buttons[2].ToolTip)" -match 'installer selected') 'Open Downloads Folder sits right of the download button, hidden until the installer is downloaded.'
+        $buttons[2].Visibility = 'Visible'
         Assert ([Windows.Controls.Grid]::GetColumn($statusColumn) -eq 2 -and $cardRoot.FindName('status') -and $cardRoot.FindName('statusDetail') -and $cardRoot.FindName('numBack')) 'WAC card has a status column on the right, like the step cards.'
     }
     if ($key -eq 'Cli') { Assert ($buttons[0].Content -match 'Azure CLI \(winget\)') 'Azure CLI card installs with winget.' }
@@ -456,7 +459,7 @@ $wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
     $downloads = Join-Path ([IO.Path]::GetTempPath()) ('alf-wacdl-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $downloads)
     $wacRoot = [Windows.Markup.XamlReader]::Parse($AdminWacXaml)
-    $script:WacCard = @{ numBack = $wacRoot.FindName('numBack'); status = $wacRoot.FindName('status'); statusDetail = $wacRoot.FindName('statusDetail'); download = $wacRoot.FindName('btnWacDownload'); progress = $wacRoot.FindName('wacProgress') }
+    $script:WacCard = @{ numBack = $wacRoot.FindName('numBack'); status = $wacRoot.FindName('status'); statusDetail = $wacRoot.FindName('statusDetail'); download = $wacRoot.FindName('btnWacDownload'); folder = $wacRoot.FindName('btnWacFolder'); progress = $wacRoot.FindName('wacProgress') }
     $script:WacTimer = $null
     $script:Job = $null; $script:WacLogs = @()
     function Write-GuestLog([string]$Text) { $script:WacLogs += $Text }
@@ -467,20 +470,26 @@ $wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
     function Complete-BitsTransfer { param($BitsJob) [IO.File]::WriteAllBytes($script:WacDownload.Temp, [byte[]]::new($script:JobBytes)); $script:Job = $null }
     function Remove-BitsTransfer { param($BitsJob, $ErrorAction) $script:Job = $null }
     function Resume-BitsTransfer { param($BitsJob, [switch]$Asynchronous) }
+    function Start-Process { param($FilePath, $ArgumentList, $ErrorAction) $script:Opened = "$FilePath $ArgumentList" }
     try {
         $color = { param($brush) $brush.Color.ToString() }
         Update-GuestWacCard
-        Assert ($script:WacCard.status.Text -eq 'Not started' -and $script:WacCard.statusDetail.Text -eq 'Not downloaded (optional).' -and $script:WacCard.download.Content -eq 'Download Windows Admin Center') 'Before downloading, step 4 says the installer is not downloaded.'
+        Assert ($script:WacCard.status.Text -eq 'Not started' -and $script:WacCard.statusDetail.Text -eq 'Not downloaded (optional).' -and $script:WacCard.download.Content -eq 'Download Windows Admin Center' -and $script:WacCard.folder.Visibility -eq 'Collapsed') 'Before downloading, step 4 says the installer is not downloaded.'
         Invoke-GuestWacButton
         $dest = Join-Path $downloads 'WindowsAdminCenter2611.exe'
         Assert ($script:BitsArgs -eq "https://aka.ms/DownloadWAC|$dest.download|Foreground|ALF: Windows Admin Center installer" -and $script:WacCard.status.Text -eq 'Downloading' -and $script:WacCard.statusDetail.Text -eq 'Connecting...' -and $script:WacCard.download.Content -eq 'Stop download' -and $script:WacCard.progress.Visibility -eq 'Visible' -and $script:WacCard.progress.IsIndeterminate) 'Download starts a BITS job into Downloads under a temporary name, and the card shows it is connecting.'
         $script:Job.JobState = 'Transferring'; $script:Job.BytesTransferred = 50MB; $script:Job.BytesTotal = [uint64]200MB
         Update-GuestWacCard
-        Assert ($script:WacCard.statusDetail.Text -eq '25 % (50 of 200 MB)' -and $script:WacCard.progress.Value -eq 25 -and -not $script:WacCard.progress.IsIndeterminate) 'While downloading, the card shows the percentage and the progress bar moves.'
+        Assert ($script:WacCard.statusDetail.Text -eq '25 % (50 of 200 MB)' -and $script:WacCard.progress.Value -eq 25 -and -not $script:WacCard.progress.IsIndeterminate -and $script:WacCard.folder.Visibility -eq 'Collapsed') 'While downloading, the card shows the percentage and the progress bar moves.'
         $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
         Update-GuestWacCard
         Assert ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download") -and $script:WacCard.status.Text -eq 'Done' -and $script:WacCard.statusDetail.Text -eq 'WindowsAdminCenter2611.exe (0 MB) in Downloads' -and (& $color $script:WacCard.numBack.Background) -eq '#FF107C10' -and $script:WacCard.download.Content -eq 'Download Windows Admin Center' -and $script:WacCard.progress.Visibility -eq 'Collapsed') 'A finished download gets its real name and step 4 turns Done (green number).'
+                Assert ($script:WacCard.folder.Visibility -eq 'Visible') 'Open Downloads Folder appears once the installer is downloaded.'
+                Open-GuestWacFolder
+                Assert ($script:Opened -eq "explorer.exe /select,`"$dest`"") 'Open Downloads Folder opens File Explorer with the installer selected.'
         Remove-Item -LiteralPath $dest
+                Open-GuestWacFolder
+                Assert ($script:Opened -eq "explorer.exe `"$downloads`"") 'Without the installer it simply opens the Downloads folder.'
         Start-GuestWacDownload
         $script:Job.JobState = 'Error'; $script:Job.ErrorDescription = 'The server returned HTTP 404.'
         Update-GuestWacCard

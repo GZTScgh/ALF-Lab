@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.04   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.05   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 05.Host-CopyScriptsToVM.ps1
 # Copies files from the host into the DC and admin station VMs (no clipboard or network needed):
 #   - Makes sure Hyper-V Time Synchronization is disabled in each VM

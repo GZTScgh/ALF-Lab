@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.04
+# Version: ALF Lab Builder 2.2.05
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.04'
+$ALFVersion = '2.2.05'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -330,6 +330,18 @@ function Update-GuestWacCard {
         $card.progress.Visibility = 'Collapsed'
         if ($script:WacTimer) { $script:WacTimer.Stop() }
     }
+    if ($card.folder) { $card.folder.Visibility = if ($check.State -eq 'Done') { 'Visible' } else { 'Collapsed' } }
+}
+#Shown once the installer is in Downloads: File Explorer opens there with the installer selected
+function Open-GuestWacFolder {
+    $folder = Get-ALFDownloadsFolder
+    $installer = Get-ALFGuestWacInstaller $folder $WacMinBytes
+    try {
+        if ($installer) { Start-Process explorer.exe -ArgumentList "/select,`"$($installer.FullName)`"" -ErrorAction Stop }
+        else { Start-Process explorer.exe -ArgumentList "`"$folder`"" -ErrorAction Stop }
+        Write-GuestLog "Opened the Downloads folder: $($folder)"
+    }
+    catch { Write-GuestLog "Could not open the Downloads folder $($folder): $($_.Exception.Message)" }
 }
 function Invoke-GuestWacButton {
     if ($script:WacDownload) {
@@ -807,8 +819,12 @@ $AdminWacXaml = @'
       <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6"
                  Text="Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server."/>
       <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6" Text="Download the installer and install WAC A-mode."/>
-      <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" HorizontalAlignment="Left"
-              ToolTip="Download the latest Windows Admin Center installer (https://aka.ms/DownloadWAC) with BITS into your Downloads folder. It keeps going if you close the console - open it again to see the progress."/>
+      <StackPanel Name="wacButtons" Orientation="Horizontal">
+        <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" HorizontalAlignment="Left"
+                ToolTip="Download the latest Windows Admin Center installer (https://aka.ms/DownloadWAC) with BITS into your Downloads folder. It keeps going if you close the console - open it again to see the progress."/>
+        <Button Name="btnWacFolder" Content="Open Downloads Folder" Width="200" Height="30" Margin="8,0,0,0" Visibility="Collapsed"
+                ToolTip="Open your Downloads folder in File Explorer with the Windows Admin Center installer selected, ready to run."/>
+      </StackPanel>
       <ProgressBar Name="wacProgress" Height="18" Minimum="0" Maximum="100" Foreground="#0B5394" Margin="0,6,0,0" Visibility="Collapsed"/>
     </StackPanel>
     <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
@@ -880,8 +896,10 @@ foreach ($task in $Tasks) {
         $ui.btnWacDownload = $adminWac.FindName('btnWacDownload')
         $ui.btnWacWhatsNew.Add_Click({ Open-GuestLink "the Windows Admin Center 2611 announcement" $AdminLinks.WacWhatsNew })
         $ui.btnWacDownload.Add_Click({ Invoke-GuestWacButton })
+        $ui.btnWacFolder = $adminWac.FindName('btnWacFolder')
+        $ui.btnWacFolder.Add_Click({ Open-GuestWacFolder })
         $script:WacCard = @{ numBack = $adminWac.FindName('numBack'); status = $adminWac.FindName('status'); statusDetail = $adminWac.FindName('statusDetail')
-                             download = $ui.btnWacDownload; progress = $adminWac.FindName('wacProgress') }
+                             download = $ui.btnWacDownload; folder = $ui.btnWacFolder; progress = $adminWac.FindName('wacProgress') }
         $script:WacTimer = New-Object Windows.Threading.DispatcherTimer
         $script:WacTimer.Interval = [TimeSpan]::FromSeconds(1)
         $script:WacTimer.Add_Tick({ Update-GuestWacCard })

@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.04   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.05   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.2.04"
+$ALFVersion = "2.2.05"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -108,7 +108,7 @@ $Tasks = @(
         Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node." }
     [pscustomobject]@{ Id = "Prepare";  Kind = "Script";   Script = "11.Host-PrepareNodes.ps1"; Args = ""; Needs = @("Nodes")
         Title = "Prepare the nodes"
-        Text  = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)." }
+        Text  = "$([char]0x2022) Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames)`n$([char]0x2022) Confirm Hyper-V Time Synchronization is disabled`n$([char]0x2022) Copy configuration script files into C:\ISO of each VM`n$([char]0x2022) Use `"C:\ISO\Launch-ALFNodeConsole.cmd`" in each node VM (SConfig option 15 to get PowerShell prompt)" }
 )
 
 
@@ -362,7 +362,7 @@ function Set-HostNodeNames([string[]]$Names) {
     (Get-Task 'Nodes').Text = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node."
     $script:Rows['Nodes'].desc.Text = (Get-Task 'Nodes').Text
     $prepare = Get-Task 'Prepare'
-    $prepare.Text = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)."
+    $prepare.Text = "$([char]0x2022) Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames)`n$([char]0x2022) Confirm Hyper-V Time Synchronization is disabled`n$([char]0x2022) Copy configuration script files into C:\ISO of each VM`n$([char]0x2022) Use `"C:\ISO\Launch-ALFNodeConsole.cmd`" in each node VM (SConfig option 15 to get PowerShell prompt)"
     $script:Rows['Prepare'].desc.Text = $prepare.Text
 }
 
@@ -453,10 +453,14 @@ function Get-TaskCheck($Task) {
         }
         "Nodes" {
             if (-not $hyperV) { return @{ State = "NotDone"; Detail = "Needs Hyper-V" } }
-            $vms = @($NodeNames | ForEach-Object { Get-VM -Name $_ -ErrorAction SilentlyContinue })
-            if ($vms.Count -eq $NodeNames.Count) { return @{ State = "Done"; Detail = (($vms | ForEach-Object { "$($_.Name) - $($_.State)" }) -join "`n") } }
-            if ($vms.Count) { return @{ State = "Attention"; Detail = "$($vms.Count) of $($NodeNames.Count) node VMs found" } }
-            return @{ State = "NotDone"; Detail = "" }
+            #One line per planned node: its Hyper-V state (Running, Off, Saved...) or Absent
+            $found = 0
+            $lines = @($NodeNames | ForEach-Object {
+                $vm = Get-VM -Name $_ -ErrorAction SilentlyContinue
+                if ($vm) { $found++; "${_}: $($vm.State)" } else { "${_}: Absent" }
+            })
+            $state = if ($found -eq $NodeNames.Count) { "Done" } elseif ($found) { "Attention" } else { "NotDone" }
+            return @{ State = $state; Detail = ($lines -join "`n") }
         }
         "Prepare" {
             $checks = @($NodeNames | ForEach-Object {
