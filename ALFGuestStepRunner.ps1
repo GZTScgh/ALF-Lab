@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.08
+﻿# Version: ALF Lab Builder 2.2.09
 # Runs one guest configuration step. A receipt records execution, not configuration verification.
 param(
     [Parameter(Mandatory = $true)][string]$ScriptPath,
@@ -10,6 +10,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+#The guest console's Running... button finds this window by its title
+if ($host.Name -eq 'ConsoleHost') { $host.UI.RawUI.WindowTitle = "ALF step - $([IO.Path]::GetFileName($ScriptPath))" }
 $exitCode = 0
 try {
     $global:LASTEXITCODE = 0

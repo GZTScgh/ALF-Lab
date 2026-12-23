@@ -2,12 +2,16 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.08).
+collects a set of changes and stays the same until the next version is started (now 2.2.09).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.08. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.08 is 2208). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.09. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.09 is 2209). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.09
+- **Running... button (Host Console, Node, DC and Admin Station consoles).** While a step's PowerShell window is open, that step's **Run** button turns into a pulsing blue **Running...** button with a spinning ring, so it is obvious that a step is still going even when its window is hidden behind others. Click it to bring the step's window to the front (restored if minimized). Its tooltip says when it started. The other Run buttons still wait, greyed out, and the button is a plain **Run** again when the window closes. Guest step windows are now titled *ALF step - <script>*, like the Host Console's, which is how the window is found when Windows Terminal hosts it; if it can't be brought forward, the log says what to look for on the taskbar. The Planning Console's Azure buttons are unchanged.
+- **Fast Track and starter template use only `SizingPresets.json`.** The buttons used the values read when the plan loaded, so editing `SizingPresets.json` with the Planning Console open had no effect until **Reload**. Now the file is read again every time Fast Track or starter template is clicked (and when a plan loads, or a Fast Track plan switches back to Azure VM). The built-in values are gone, along with the right-click **Reset ... to the built-in values** entry. If the file can't be read, or an option is missing a value or fails the checks, that button does nothing and a message box and the log say what is wrong (it used to fall back to the built-in values quietly). If the file is missing, it is created from the current plan's sizing (both options). Saving one option keeps the other option in the file.
 
 ## 2.2.08
 - **Planning Console section 2: Super Host type.** The first row of section 2 is *Super Host type* with two option buttons, **On-premises Windows Server with Hyper-V** and **Azure VM** (new plans start as Azure VM). It replaces *Custom (on-premises)*, which is no longer in the Host VM size (SKU) list.

@@ -54,6 +54,29 @@ foreach ($width in 960, 1236) {
     }
 }
 $tasksFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-GuestTasks' }, $true)[0]
+#Running... button: the same helpers in the Host Console and guest consoles; checked on this card's real Run button
+$hostConsoleAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'ALFHostConsole.ps1'), [ref]$null, [ref]$null)
+foreach ($name in 'Set-ALFRunButtonRunning', 'Show-ALFStepWindow') {
+    $guestFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text
+    $hostFn = $hostConsoleAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text
+    Assert ($guestFn -and $guestFn -ceq $hostFn) "$name is the same in the Host Console and the guest consoles."
+    . ([scriptblock]::Create($guestFn))
+}
+$run = $card.run
+$run.IsEnabled = $false
+Set-ALFRunButtonRunning $run $true 'Running in its own PowerShell window since 10:15. Click to bring that window to the front.'
+$runningContent = $run.Content
+Assert ($run.IsEnabled -and $runningContent.Children[1].Text -ceq 'Running...' -and $run.Background.HasAnimatedProperties -and $runningContent.Children[0].RenderTransform.HasAnimatedProperties -and $run.Cursor -eq [Windows.Input.Cursors]::Hand -and $run.ToolTip -match 'bring that window to the front') 'A running step''s button says Running..., pulses blue, spins its ring and can be clicked.'
+Set-ALFRunButtonRunning $run $true 'Later tooltip'
+Assert ([object]::ReferenceEquals($run.Content, $runningContent) -and $run.ToolTip -eq 'Later tooltip') 'Refreshing a running button keeps its animation and updates the tooltip.'
+$row.Measure([Windows.Size]::new(1236, [double]::PositiveInfinity)); $row.Arrange([Windows.Rect]::new(0, 0, 1236, $row.DesiredSize.Height)); $row.UpdateLayout()
+Assert ($runningContent.DesiredSize.Width -gt 0 -and $runningContent.DesiredSize.Width -le $run.ActualWidth - 2) 'Running... and its ring fit inside the 100-pixel Run button.'
+Set-ALFRunButtonRunning $run $false
+Assert ($run.Content -ceq 'Run' -and $run.ReadLocalValue([Windows.Controls.Control]::TemplateProperty) -eq [Windows.DependencyProperty]::UnsetValue -and $run.ReadLocalValue([Windows.Controls.Control]::BackgroundProperty) -eq [Windows.DependencyProperty]::UnsetValue -and -not $run.ToolTip) 'When the step window closes, the button is a plain Run button again.'
+$noWindow = [pscustomobject]@{ MainWindowHandle = [IntPtr]::Zero } | Add-Member -MemberType ScriptMethod -Name Refresh -Value { } -PassThru
+Assert (-not (Show-ALFStepWindow $noWindow "ALF step - no such window $([guid]::NewGuid())")) 'Without a window handle or a window of that title, bringing it to the front reports false, so the console can say where to look.'
+$runnerText = Get-Content -LiteralPath (Join-Path $root 'ALFGuestStepRunner.ps1') -Raw
+Assert ($runnerText.Contains('$host.UI.RawUI.WindowTitle = "ALF step - $([IO.Path]::GetFileName($ScriptPath))"')) 'Guest step windows are titled ALF step - <script>, the title the Running... button looks for.'
 . ([scriptblock]::Create($tasksFn.Extent.Text))
 foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=4}, @{Role='Node'; Count=2})) {
     $tasks = @(Get-GuestTasks $case.Role)
@@ -246,7 +269,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.08'
+$Role = 'Node'; $ALFVersion = '2.2.09'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
