@@ -1,5 +1,5 @@
 ﻿######################  12.Node-Configure.ps1  ######################
-# Version: ALF Lab Builder 2.2.06   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # CUSTOMISE EACH NODE - name, IP, DNS, time, Remote Desktop
 #
 # THIS FILE IS A TEMPLATE. Don't edit or run it on the host.
@@ -94,6 +94,13 @@ function Get-ALFDataDisks {
 
 function Get-ALFOldStoragePools {
     @(Get-StoragePool -ErrorAction Stop | Where-Object { -not $_.IsPrimordial })
+}
+
+#Rename only when needed: 'Done' = already named, 'Pending' = renamed but not restarted yet, 'Rename' = do it now
+function Get-ALFRenameAction([string]$Target, [string]$Active, [string]$Pending) {
+    if ($Active -ieq $Target) { return 'Done' }
+    if ($Pending -ieq $Target) { return 'Pending' }
+    return 'Rename'
 }
 
 function Invoke-ALFWarningSound {
@@ -327,9 +334,29 @@ Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" 
 Write-Host "  Enable Remote Desktop firewall rule" -ForegroundColor Cyan
 Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
-#Rename computer
-Write-Host "  Rename computer to $AZLnodename" -ForegroundColor Cyan
-Rename-Computer -NewName $AZLnodename -Force -WarningAction SilentlyContinue
+#Rename computer - skipped when it already has the node name (rerunning the script is safe)
+#LEARN: Windows keeps the running name (ActiveComputerName) and the name it gets after the next restart
+#       (ComputerName). Both are checked, so a rename waiting for a restart is not repeated.
+$NamesKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName'
+$ActiveName  = (Get-ItemProperty -Path "$NamesKey\ActiveComputerName" -Name ComputerName -ErrorAction SilentlyContinue).ComputerName
+$PendingName = (Get-ItemProperty -Path "$NamesKey\ComputerName" -Name ComputerName -ErrorAction SilentlyContinue).ComputerName
+if (-not $ActiveName) { $ActiveName = $env:COMPUTERNAME }
+$RenameAction = Get-ALFRenameAction $AZLnodename $ActiveName $PendingName
+$RestartReasons = @()
+switch ($RenameAction) {
+    'Done' {
+        Write-Host "  Computer name is already $AZLnodename - skipping the rename" -ForegroundColor Cyan
+    }
+    'Pending' {
+        Write-Host "  Computer is already renamed to $AZLnodename - it takes effect at the next restart" -ForegroundColor Cyan
+        $RestartReasons += 'the computer name change'
+    }
+    default {
+        Write-Host "  Rename computer from $ActiveName to $AZLnodename" -ForegroundColor Cyan
+        Rename-Computer -NewName $AZLnodename -Force -WarningAction SilentlyContinue
+        $RestartReasons += 'the computer name change'
+    }
+}
 
 #Quick check
 Write-Host "  Test connection to gateway and DNS" -ForegroundColor Cyan
@@ -357,14 +384,16 @@ if ($joinChoice -match '^[Yy]$') {
         $joinParams = @{
             DomainName = $DomainName
             Credential = $DomainCred
-            Options    = "JoinWithNewName"   #uses the new computer name from the rename step above
             Force      = $true
         }
+        #Only when a rename is waiting for a restart: join under the new name instead of the old one
+        if ($RenameAction -ne 'Done') { $joinParams.Options = "JoinWithNewName" }
         if ($DomainOUPath) { $joinParams.OUPath = $DomainOUPath }
 
         try {
             Add-Computer @joinParams -ErrorAction Stop -WarningAction SilentlyContinue
             Write-Host "    Joined $DomainName" -ForegroundColor Green
+            $RestartReasons += 'the domain join'
         }
         catch {
             Write-Warning "Domain join failed: $($_.Exception.Message)"
@@ -375,7 +404,12 @@ else {
     Write-Host "  Skipping domain join" -ForegroundColor Cyan
 }
 
-Write-Host "Configuration complete. A restart is required for the computer name change." -ForegroundColor Green
+if ($RestartReasons.Count) {
+    Write-Host "Configuration complete. A restart is required for $($RestartReasons -join ' and ')." -ForegroundColor Green
+}
+else {
+    Write-Host "Configuration complete. No restart is needed." -ForegroundColor Green
+}
 Write-Host "Choosing and remembering passwords is your responsibility." -ForegroundColor Yellow
 Write-Host "Local admin for the deployment wizard: $LocalAdminName  (password from the Lab Builder, or the one you typed)" -ForegroundColor Green
 Write-Host "Would you like to reboot now? (Y/N)" -ForegroundColor Red -BackgroundColor Yellow

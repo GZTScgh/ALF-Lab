@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.06
+# Version: ALF Lab Builder 2.2.07
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.06'
+$ALFVersion = '2.2.07'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -67,8 +67,10 @@ function Get-GuestTasks([string]$GuestRole) {
             )
         }
         'Node' {
+            $bullet = [char]0x2022
             @(
-                [pscustomobject]@{ Id='Configure'; Script='12.Node-Configure.ps1'; Needs=@(); Title='Configure this node'; Text='Set networking and the local admin. Includes destructive data-disk cleanup.'; Destructive=$true }
+                [pscustomobject]@{ Id='Configure'; Script='12.Node-Configure.ps1'; Needs=@(); Title='Configure this node'
+                    Text="$bullet Apply network settings`n$bullet Create the 2nd local administrator account / set the password`n$bullet Confirm data disks are initialized and ready for S2D pool. Caution!"; Destructive=$true }
                 [pscustomobject]@{ Id='Arc'; Script='14.Node-ArcRegister.ps1'; Needs=@('Configure'); Title='Register with Azure Arc'; Text='Register this node in Azure. May update and restart before finishing.' }
             )
         }
@@ -507,7 +509,7 @@ function New-GuestDestructiveDialog([string]$ComputerName) {
             <TextBlock Text="STOP" Foreground="White" FontSize="19" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
           <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="DESTRUCTIVE DISK CLEANUP" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
+            <TextBlock Name="txtHeading" Text="DESTRUCTIVE DISK OPERATIONS!" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
             <TextBlock Name="txtTarget" Foreground="White" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
           </StackPanel>
         </Grid>
@@ -776,7 +778,7 @@ $NodeDetailsXaml = @'
         <TextBlock Text="Target version (next Arc run):" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0"/>
         <ComboBox Name="txtTargetVersion" Grid.Column="1" FontFamily="Consolas" FontSize="13" Height="26" IsEditable="True" IsTextSearchEnabled="True">
           <ComboBox.ToolTip>
-            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  57   = revision; a re-release gets a higher number and Arc rejects the old one&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.57&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank + Apply = the version planned in the Planning Console, or a list to pick from if none was planned.&#x0a;Remove = no target version on this node, even if one was planned; Arc offers a list to pick from."/>
+            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  59   = revision; a re-release gets a higher number and Arc rejects the old one&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.59&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank + Apply = the version planned in the Planning Console, or a list to pick from if none was planned.&#x0a;Remove = no target version on this node, even if one was planned; Arc offers a list to pick from."/>
           </ComboBox.ToolTip>
           <ComboBox.ItemTemplate><DataTemplate><TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="{Binding}"/><Style.Triggers>
             <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - planned version, or pick when Arc runs)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
@@ -787,7 +789,7 @@ $NodeDetailsXaml = @'
                 ToolTip="Remove the target version on this node now. The next Arc run sends no version and offers a list to pick from, even if the Planning Console planned one. Apply a version (or blank) to undo."/>
       </Grid>
       <TextBlock Name="txtTargetVersionHelp" FontSize="12" Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"
-                 Text="Pick from the list or type 12.YYMM.Build.Revision (e.g. 12.2610.1004.57). Arc rejects replaced revisions; find new ones in 'Azure Local release information'. Blank = planned version; Remove = pick from a list when Arc runs."/>
+                 Text="Pick from the list or type 12.YYMM.Build.Revision (e.g. 12.2610.1004.59). Arc rejects replaced revisions; find new ones in 'Azure Local release information'. Blank = planned version; Remove = pick from a list when Arc runs."/>
     </StackPanel>
   </Border>
   <Border Grid.Column="1" BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="6,0,0,0">

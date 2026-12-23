@@ -2,12 +2,20 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.06).
+collects a set of changes and stays the same until the next version is started (now 2.2.07).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.06. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.06 is 2206). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.07. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.07 is 2207). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.07
+- **Host Console guidance banner between steps 9 and 10** (yellow, no number, no buttons): *Once the node VMs are created, open the Hyper-V console of each node and complete the Azure Stack HCI OS installation. Set a password for the "Administrator" account that is long and complex - min 14 characters with complexity. Then proceed to the next step.* It is the step's `NoteAfter` text in `ALFHostConsole.ps1`, so other steps can get a banner the same way.
+- **Node Console step 1 (Configure this node)** has three bullets: *Apply network settings*, *Create the 2nd local administrator account / set the password*, *Confirm data disks are initialized and ready for S2D pool. Caution!* (it was one sentence). Script 12 is unchanged.
+- **Node Console disk warning window** is headed **DESTRUCTIVE DISK OPERATIONS!** (was *DESTRUCTIVE DISK CLEANUP*). The rest of the window is unchanged.
+- **Script 12 checks the computer name before renaming.** Rerunning it on a node that already has its name no longer shows the red *Rename-Computer: ... the new name is the same as the current name* error; it prints *Computer name is already AzL2207Node1 - skipping the rename*. A rename still waiting for a restart is not repeated either. The closing line says what the restart is for (*the computer name change*, *the domain join*, or both), or *No restart is needed*. The optional domain join uses `JoinWithNewName` only when a rename is waiting for a restart.
+- **Node Console Arc values: new *Current version* line** right above *Target version*, read from the installed OS so it is clear what is actually running: *Current version: Azure Stack HCI 24H2, OS build 26100.33822*, then the Azure Local solution versions that ship that OS build (*= 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59*). The node does not store its solution version before deployment, and one OS build can belong to several versions, so every match is listed. The build table (`Get-ALFOsBuildSolutionVersions` in `ALFGuestStatus.ps1`) covers 12.2504 to 12.2611.1004.13 from Microsoft Learn *Azure Local release information*; an unknown build says so instead of guessing.
+- **Target version list updated from Microsoft Learn *Azure Local release information* (checked 2026-12-22).** The Planning Console **Target solution version** and Node Console **Target version (next Arc run)** drop-downs now offer `12.2611.1004.13` (2026-12-17, December out-of-band security update) and `12.2610.1004.59` (2026-12-17) instead of `12.2611.1004.10` and `12.2610.1004.57`; the rest of the list (`12.2609.1003.7` down to `12.2605.1003.1003`) is still the newest revision of each release. The replaced revisions `12.2611.1004.12`, `.10` and `.9` now point to `12.2611.1004.13`, and `12.2610.1004.57`, `.55`, `.54`, `.50` and `.41` point to `12.2610.1004.59`, so **Check values**, Node Console **Apply**, the Arc values WARNING line and the Arc **Run** prompt name the newest revision. The help text, examples and script 14 comments use `12.2610.1004.59`; plans whose help text cites `12.2610.1004.57` get the new text when loaded (their saved value is kept, for Check values to flag).
 
 ## 2.2.06
 - **Host Console step 10 says why a node is Not Synchronized.** When the scripts in the host's `C:\ISO` changed after the node's last verified delivery (for example after copying in a newer release), a third line names them: *Changed since: ALFGuestConsole.ps1 - run step 10*, or *Changed since: 8 files - run step 10* when more than two changed. The check is unchanged: Synchronized still means every delivered file matches the current host copy, so after any update run step 10 again. A node with no VM shows only *Absent*.

@@ -60,6 +60,8 @@ foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=4}, @{Role='Nod
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
+$nodeConfigure = Get-GuestTasks Node | Where-Object Id -eq 'Configure'
+Assert ($nodeConfigure.Title -ceq 'Configure this node' -and $nodeConfigure.Text -ceq "$([char]0x2022) Apply network settings`n$([char]0x2022) Create the 2nd local administrator account / set the password`n$([char]0x2022) Confirm data disks are initialized and ready for S2D pool. Caution!") 'Node step 1 shows its three bullets.'
 $nameAssigns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$DCName', '$AdminStationName', '$DomainName' })
 $nameValues = @{}; foreach ($assign in $nameAssigns) { $nameValues[$assign.Left.Extent.Text] = $assign.Right.Extent.Text }
 Assert ($nameValues['$DomainName'] -eq "'{{DomainFqdn}}'" -and $nameValues['$AdminStationName'] -eq "'{{AdminStationName}}'" -and $nameValues['$DCName'] -eq "'ContosoDC1'") 'The console takes the admin station name and domain from rollout and uses the lab DC name.'
@@ -82,6 +84,7 @@ $dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.Func
 $dialog = New-GuestDestructiveDialog 'AzL2104Node1'
 $cancel = $dialog.FindName('btnCancel'); $erase = $dialog.FindName('btnErase')
 Assert ($dialog.FindName('txtTarget').Text -match 'THIS node: AzL2104Node1$') 'The red warning names the node whose disks will be erased.'
+Assert ($dialog.FindName('txtHeading').Text -ceq 'DESTRUCTIVE DISK OPERATIONS!') 'The red warning heading reads DESTRUCTIVE DISK OPERATIONS!'
 Assert ($cancel.IsDefault -and $cancel.IsCancel -and -not $erase.IsDefault -and -not $erase.IsCancel) 'Enter and Esc choose Cancel; only an explicit Erase click continues.'
 Assert ($erase.Background.Color.R -ge 0xC0 -and $erase.Background.Color.G -lt 0x40 -and $erase.Foreground.Color -eq [Windows.Media.Colors]::White) 'The erase button is red with white text.'
 $flash = $dialog.FindName('banner').Background
@@ -158,7 +161,14 @@ Assert ($configureText.IndexOf('Remove-StoragePool') -gt $configureText.IndexOf(
     $mock.Cluster = $false
     function Get-Disk { throw 'Storage service unavailable' }
     Assert-Throws { Confirm-ALFDiskErase $true 'AzLNode1' } 'If the disks cannot be listed, script 12 stops before changing anything.'
+    . ([scriptblock]::Create($configureAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ALFRenameAction' }, $true)[0].Extent.Text))
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'AZL2206NODE1' 'AZL2206NODE1') -eq 'Done') 'Rerunning script 12 on a node that already has its name skips the rename (names compare without case).'
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'WIN-ABC123' 'AzL2206Node1') -eq 'Pending') 'A rename waiting for a restart is not repeated.'
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'WIN-ABC123' 'WIN-ABC123') -eq 'Rename') 'A node with another name is renamed.'
 }
+$renameAt = $configureText.IndexOf('Rename-Computer -NewName')
+Assert ($renameAt -gt $configureText.IndexOf('$RenameAction = Get-ALFRenameAction') -and $configureText.LastIndexOf('default {', $renameAt) -gt $configureText.IndexOf("'Done' {")) 'Script 12 calls Rename-Computer only in the Rename branch.'
+Assert ($configureText.Contains("if (`$RenameAction -ne 'Done') { `$joinParams.Options = `"JoinWithNewName`" }") -and $configureText.Contains('if ($RestartReasons.Count)')) 'The domain join uses the new name only when a rename is waiting, and the restart message follows what changed.'
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
@@ -175,7 +185,7 @@ Assert ($ui.txtArcValues.IsReadOnly -and $ui.txtTimeStatus.IsReadOnly) 'Arc valu
 $targetBox = $details.FindName('txtTargetVersion')
 Assert ($targetBox.Parent.Children[0].Text -match '^Target version \(next Arc run\)') 'Name the node override as the target version for the next Arc run.'
 foreach ($help in $ui.txtTargetVersionHelp.Text, $targetBox.ToolTip.Text) {
-    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.57\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
+    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.59\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
     Assert ($help -notmatch '\b12\.260[0-4]\.' -and $help -notmatch '\b12\.2610\.1004\.5[05]\b' -and $help -match 'list') 'Point to the version list instead of out-of-support or replaced examples.'
     Assert ($help -match 'reject') 'Explain that Arc rejects replaced revisions.'
 }
@@ -208,13 +218,13 @@ Assert ($ui.txtArcValues.Foreground.Color -eq $Colors.NotDone.Color) 'Arc values
 $startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
 Assert ($startStep.Contains('Get-ALFGuestArcTargetWarning $Here $script:NodeTargetVersion') -and $startStep.Contains('Arc was not started')) 'Arc Run asks before using a replaced target version and logs when it is not started.'
 Assert ($startStep.Contains('$script:NodeTargetVersionRemoved) { $argList += '' -NoTargetSolutionVersion''')) 'A removed node target runs Arc with no target version.'
-$ui.txtArcValues.Text = "Machine:         NodeFixture`r`nTenant ID:       11111111-1111-1111-1111-111111111111`r`nSubscription ID: 22222222-2222-2222-2222-222222222222`r`nResource group:  LabFixtureRG`r`nRegion:          southcentralus`r`nTarget version:  (Choose when the script runs)"
+$ui.txtArcValues.Text = "Machine:         NodeFixture`r`nTenant ID:       11111111-1111-1111-1111-111111111111`r`nSubscription ID: 22222222-2222-2222-2222-222222222222`r`nResource group:  LabFixtureRG`r`nRegion:          southcentralus`r`nCurrent version: Azure Stack HCI 24H2, OS build 26100.33822`r`n                 = 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59`r`nTarget version:  (Choose when the script runs)"
 $ui.txtTimeStatus.Text = "Leap Indicator: 0(no warning)`r`nStratum: 3`r`nPrecision: -23`r`nRoot Delay: 0.001s`r`nRoot Dispersion: 0.002s`r`nReferenceId: 0x0A2C000A`r`nLast Successful Sync Time: 11/21/2026 9:00:00 PM`r`nSource: DCFixture`r`nPoll Interval: 10 (1024s)"
 foreach ($width in 960, 1236) {
     $details.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
     $details.Arrange([Windows.Rect]::new(0, 0, $width, $details.DesiredSize.Height))
     $details.UpdateLayout()
-    Assert ($details.DesiredSize.Height -le 250) 'Side-by-side registration and time details fit the space below compact Node cards.'
+    Assert ($details.DesiredSize.Height -le 300) 'Side-by-side registration and time details (with the two Current version lines) fit the space below compact Node cards.'
     foreach ($box in $ui.Values) {
         $bounds = $box.TransformToAncestor($details).TransformBounds([Windows.Rect]::new($box.RenderSize))
         Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'Copyable values and time output remain inside the available width.'
@@ -236,7 +246,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.06'
+$Role = 'Node'; $ALFVersion = '2.2.07'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -260,13 +270,13 @@ try {
     function Resolve-GuestReplacedTargetVersion { param($Version) $script:ResolvedVersion = $Version; return Get-ALFTargetSolutionVersionReplacement $Version }
     $ui.txtTargetVersion.Text = ' 12.2610.1004.55 '
     Apply-GuestTargetVersion
-    Assert ($script:ResolvedVersion -eq '12.2610.1004.55' -and (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '12.2610.1004.57' -and $ui.txtTargetVersion.Text -eq '12.2610.1004.57') 'Accepting the offer for a replaced version saves and shows the newer revision.'
+    Assert ($script:ResolvedVersion -eq '12.2610.1004.55' -and (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '12.2610.1004.59' -and $ui.txtTargetVersion.Text -eq '12.2610.1004.59') 'Accepting the offer for a replaced version saves and shows the newer revision.'
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-GuestReplacedTargetVersion' }, $true)[0]
     . ([scriptblock]::Create($definition.Extent.Text))
     $ui.txtTargetVersion.Text = ''
     Apply-GuestTargetVersion
     Assert ((Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '') 'Applying blank removes the pin and preserves the delivered script default.'
-    $ui.txtTargetVersion.Text = '12.2611.1004.10'
+    $ui.txtTargetVersion.Text = '12.2611.1004.13'
     Apply-GuestTargetVersion
     Update-GuestTargetVersionEditor
     Assert ($ui.btnRemoveTargetVersion.IsEnabled) 'Remove is offered while no step is running.'

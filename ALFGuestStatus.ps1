@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.2.06
+# Version: ALF Lab Builder 2.2.07
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -60,7 +60,7 @@ function Get-ALFGuestScriptConfig([string]$Folder, [string]$File, [string[]]$Nam
 function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
     $version = $Value.Trim()
     if ($version -and $version -notmatch '^[0-9]+(?:\.[0-9]+){3}$') {
-        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.57, or leave blank to use the delivered script default.'
+        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.59, or leave blank to use the delivered script default.'
     }
     return $version
 }
@@ -70,7 +70,7 @@ function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
 #Only the newest revision of each release is listed: when Microsoft re-releases a build, Arc registration
 #rejects the older revision. Move a replaced revision to Get-ALFReplacedTargetSolutionVersions.
 function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
-    $choices = @('', '12.2611.1004.10', '12.2610.1004.57', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
+    $choices = @('', '12.2611.1004.13', '12.2610.1004.59', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
     $Selected = $Selected.Trim()
     if ($Selected -and $Selected -notin $choices) { $choices += $Selected }
     return $choices
@@ -78,13 +78,17 @@ function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
 
 #Revisions Microsoft replaced with a newer one ("Supersedes" on Microsoft Learn "Azure Local release information").
 #The Arc bootstrap rejects them: "Given TargetSolutionVersion : <version> is not valid."
+#Each one points straight at the newest revision of its release (the version the list offers).
 function Get-ALFReplacedTargetSolutionVersions {
     return @{
-        '12.2611.1004.9'   = '12.2611.1004.10'
-        '12.2610.1004.55'  = '12.2610.1004.57'
-        '12.2610.1004.54'  = '12.2610.1004.57'
-        '12.2610.1004.50'  = '12.2610.1004.57'
-        '12.2610.1004.41'  = '12.2610.1004.57'
+        '12.2611.1004.12'  = '12.2611.1004.13'
+        '12.2611.1004.10'  = '12.2611.1004.13'
+        '12.2611.1004.9'   = '12.2611.1004.13'
+        '12.2610.1004.57'  = '12.2610.1004.59'
+        '12.2610.1004.55'  = '12.2610.1004.59'
+        '12.2610.1004.54'  = '12.2610.1004.59'
+        '12.2610.1004.50'  = '12.2610.1004.59'
+        '12.2610.1004.41'  = '12.2610.1004.59'
         '12.2608.1003.8'   = '12.2608.1003.9'
         '12.2607.1003.71'  = '12.2607.1003.73'
         '12.2607.1003.69'  = '12.2607.1003.73'
@@ -114,16 +118,77 @@ function Get-ALFGuestArcTargetWarning([string]$Folder, [string]$TargetSolutionVe
     return Get-ALFTargetSolutionVersionWarning $config.TargetSolutionVersion
 }
 
+#OS build -> Azure Local solution versions that ship it, copied from Microsoft Learn "Azure Local release
+#information" (Solution version / OS build columns, 12.x only) - add each new release at the top.
+#LEARN: Before deployment a node does not store its solution version (Microsoft reads it from the ISO name).
+#       The OS build it reports is the reliable value, and one build can belong to several solution versions.
+function Get-ALFOsBuildSolutionVersions {
+    return [ordered]@{
+        '26100.34034' = @('12.2611.1004.13')
+        '26100.34029' = @('12.2611.1004.12')
+        '26100.33822' = @('12.2611.1004.9', '12.2611.1004.10', '12.2610.1004.54', '12.2610.1004.55', '12.2610.1004.57', '12.2610.1004.59')
+        '26100.33650' = @('12.2610.1004.41', '12.2610.1004.50')
+        '26100.33438' = @('12.2609.1003.7')
+        '26100.33296' = @('12.2608.1003.8', '12.2608.1003.9')
+        '26100.33158' = @('12.2607.1003.69', '12.2607.1003.71', '12.2607.1003.73')
+        '26100.32995' = @('12.2606.1003.205')
+        '26100.32860' = @('12.2605.1003.210', '12.2605.1003.1003')
+        '26100.32690' = @('12.2604.1003.209', '12.2604.1003.1002', '12.2604.1003.1005', '12.2604.1003.1006')
+        '26100.32522' = @('12.2603.1002.15', '12.2603.1002.500', '12.2603.1002.502')
+        '26100.32370' = @('12.2602.1002.7', '12.2602.1002.501')
+        '26100.32230' = @('12.2601.1002.38', '12.2601.1002.503')
+        '26100.7462'  = @('12.2512.1002.16')
+        '26100.7171'  = @('12.2511.1002.5', '12.2511.1002.502')
+        '26100.6899'  = @('12.2510.1002.94', '12.2510.1002.529', '12.2510.1002.531')
+        '26100.6584'  = @('12.2509.1001.22')
+        '26100.4946'  = @('12.2508.1001.52')
+        '26100.4652'  = @('12.2507.1001.10')
+        '26100.4349'  = @('12.2506.1001.29')
+        '26100.4061'  = @('12.2505.1001.23')
+        '26100.3775'  = @('12.2504.1001.20')
+    }
+}
+
+#What the installed OS reports (product, version and full build with the update revision)
+function Get-ALFGuestOsBuild {
+    $os = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    return [pscustomobject]@{ Product = "$($os.ProductName)"; Version = "$($os.DisplayVersion)"; Build = "$($os.CurrentBuild).$($os.UBR)" }
+}
+
+#"Current version" lines for the Arc values panel: the OS as reported, then the matching solution versions
+#(grouped by build family, newest first, e.g. 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59)
+function Get-ALFGuestCurrentVersionLines($Os) {
+    $label = 'Current version: '
+    $pad = ' ' * $label.Length
+    $lines = @("$label$(("$($Os.Product) $($Os.Version)").Trim()), OS build $($Os.Build)")
+    $versions = (Get-ALFOsBuildSolutionVersions)[$Os.Build]
+    if (-not $versions) {
+        $lines += "$pad= not in the built-in table (newer release or extra updates) - check 'Azure Local release information'"
+        return $lines
+    }
+    $families = [ordered]@{}
+    foreach ($version in @($versions | Sort-Object { [version]$_ } -Descending)) {
+        $family = $version.Substring(0, $version.LastIndexOf('.'))
+        if (-not $families.Contains($family)) { $families[$family] = @() }
+        $families[$family] += $version.Substring($version.LastIndexOf('.') + 1)
+    }
+    $groups = @(foreach ($family in $families.Keys) { "$family." + (@($families[$family] | Sort-Object { [int]$_ }) -join '/.') })
+    $lines += "$pad= $($groups -join ' or ')"
+    return $lines
+}
+
 function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '', [bool]$TargetSolutionVersionRemoved = $false) {
     $config = Get-ALFGuestScriptConfig $Folder '14.Node-ArcRegister.ps1' @('Tenant', 'Subscription', 'RG', 'Region', 'TargetSolutionVersion')
     $override = ConvertTo-ALFGuestTargetVersion $TargetSolutionVersionOverride
     $version = if ($TargetSolutionVersionRemoved) { '(removed on this node - choose when the script runs)' } elseif ($override) { "$override (node override)" } elseif ($config.TargetSolutionVersion) { $config.TargetSolutionVersion } else { '(Choose when the script runs)' }
+    $current = try { Get-ALFGuestCurrentVersionLines (Get-ALFGuestOsBuild) } catch { @("Current version: unavailable ($($_.Exception.Message))") }
     $lines = @(
         "Machine:         $env:COMPUTERNAME"
         "Tenant ID:       $($config.Tenant)"
         "Subscription ID: $($config.Subscription)"
         "Resource group:  $($config.RG)"
         "Region:          $($config.Region)"
+    ) + $current + @(
         "Target version:  $version"
     )
     $warning = if ($TargetSolutionVersionRemoved) { '' } else { Get-ALFTargetSolutionVersionWarning $(if ($override) { $override } else { $config.TargetSolutionVersion }) }
@@ -456,7 +521,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02', '2.2.03', '2.2.04', '2.2.05')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02', '2.2.03', '2.2.04', '2.2.05', '2.2.06')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'
