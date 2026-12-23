@@ -1,12 +1,13 @@
-# Version: ALF Lab Builder 2.2.02
+# Version: ALF Lab Builder 2.2.07
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.02'
+$ALFVersion = '2.2.07'
 $Here = $PSScriptRoot
-#Lab VM names shown on the cards - the admin station name is filled in by the Planning Console's "Roll out scripts"
+#Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
 $AdminStationName = '{{AdminStationName}}'
+$DomainName = '{{DomainFqdn}}'
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
 }
@@ -48,14 +49,28 @@ function Get-GuestTasks([string]$GuestRole) {
         'Admin' {
             $bullet = [char]0x2022
             @(
-                [pscustomobject]@{ Id='Configure'; Script='08adm.Admin-Configure.ps1'; Needs=@()
-                    Title="Configure this admin station - $AdminStationName - (wait until the domain on $DCName has been created)"
-                    Text="$bullet Set networking`n$bullet Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$bullet Change the name, join the domain - Restart." }
+                [pscustomobject]@{ Id='Tools'; Script='08adm.Admin-Configure.ps1'; Part='Tools'; Needs=@()
+                    Title='Configure Admin Station tools'
+                    Text="$bullet Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)" }
+                #The note after step 2 checks the domain on each refresh (yellow = not found yet, grey = found). It never blocks a step.
+                [pscustomobject]@{ Id='Network'; Script='08adm.Admin-Configure.ps1'; Part='Network'; Needs=@('Tools')
+                    Title='Configure Admin Station networking'
+                    Text="$bullet Set static IP address, gateway, DNS"
+                    NoteAfter="Wait until $DCName has been configured with AD and DNS before continuing."; NoteCheck='Domain' }
+                [pscustomobject]@{ Id='Identity'; Script='08adm.Admin-Configure.ps1'; Part='Identity'; Needs=@('Network')
+                    Title="Configure Admin Station identity - $AdminStationName"
+                    Text="$bullet Change the computer name`n$bullet Join the domain: $DomainName`n$bullet Restart" }
+                #Optional: shown as step 5, after the Windows Admin Center card (CardBefore); not counted in "x of y steps done"
+                [pscustomobject]@{ Id='AzureCli'; Script='08adm.Admin-InstallAzureCli.ps1'; Needs=@('Network'); Optional=$true; CardBefore='Wac'
+                    Title='Azure CLI'
+                    Text='Azure CLI can optionally be used on an Admin station for issuing commands to Azure portal.' }
             )
         }
         'Node' {
+            $bullet = [char]0x2022
             @(
-                [pscustomobject]@{ Id='Configure'; Script='12.Node-Configure.ps1'; Needs=@(); Title='Configure this node'; Text='Set networking and the local admin. Includes destructive data-disk cleanup.'; Destructive=$true }
+                [pscustomobject]@{ Id='Configure'; Script='12.Node-Configure.ps1'; Needs=@(); Title='Configure this node'
+                    Text="$bullet Apply network settings`n$bullet Create the 2nd local administrator account / set the password`n$bullet Confirm data disks are initialized and ready for S2D pool. Caution!"; Destructive=$true }
                 [pscustomobject]@{ Id='Arc'; Script='14.Node-ArcRegister.ps1'; Needs=@('Configure'); Title='Register with Azure Arc'; Text='Register this node in Azure. May update and restart before finishing.' }
             )
         }
@@ -154,9 +169,7 @@ function Start-GuestDeploymentTroubleshooter {
 $AdminLinks = [ordered]@{
     WacWhatsNew = 'https://techcommunity.microsoft.com/blog/windows-admin-center-blog/virtualization-mode-in-windows-admin-center-is-now-generally-available/4573651'
     WacDownload = 'https://aka.ms/DownloadWAC'
-    AzureCliMsi = 'https://aka.ms/installazurecliwindowsx64'
 }
-$AzureCliWinget = 'winget install -e --id Microsoft.AzureCLI --source winget --accept-source-agreements --accept-package-agreements'
 function Open-GuestLink([string]$Name, [string]$Url) {
     try {
         Start-Process $Url -ErrorAction Stop
@@ -164,17 +177,180 @@ function Open-GuestLink([string]$Name, [string]$Url) {
     }
     catch { Write-GuestLog "Could not open $Name ($($_.Exception.Message)). Copy this link into a browser: $Url" }
 }
-function Start-GuestAzureCliInstall {
-    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-        Write-GuestLog "winget was not found for this user. Sign out and back in so App Installer finishes registering, then try again, or download the Azure CLI installer: $($AdminLinks.AzureCliMsi)"
+
+#========== ADMIN STEP 4: WINDOWS ADMIN CENTER INSTALLER (BITS) ==========
+#LEARN: BITS (Background Intelligent Transfer Service) is Windows' built-in download engine. It resumes
+#       after network drops and keeps going if this console is closed - open it again to see the progress.
+#       The file downloads as <name>.download and is renamed when it is complete, so a half-finished file
+#       is never mistaken for the installer.
+$WacJobName  = 'ALF: Windows Admin Center installer'
+$WacMinBytes = 50MB   #anything smaller is an error page, not the installer
+$script:WacDownload = $null   #the running download: JobId, Temp, Dest, Started, Bytes, Total, State
+$script:WacError = ''         #why the last download failed
+$script:WacCard = $null
+
+#Microsoft's file name for a download link (WindowsAdminCenter2611.exe for 2611), read from its redirects
+function Resolve-GuestDownloadName([string]$Url, [string]$Fallback) {
+    try {
+        for ($hop = 0; $hop -lt 6; $hop++) {
+            $request = [Net.HttpWebRequest]::Create($Url)
+            $request.Method = 'HEAD'; $request.AllowAutoRedirect = $false; $request.Timeout = 15000
+            try { $response = $request.GetResponse() } catch [Net.WebException] { $response = $_.Exception.Response; if (-not $response) { throw } }
+            try {
+                $next = $response.Headers['Location']
+                $disposition = "$($response.Headers['Content-Disposition'])"
+            }
+            finally { $response.Close() }
+            if (-not $next) {
+                if ($disposition -match 'filename="?([^";]+)"?') { $Url = $Matches[1] }
+                break
+            }
+            $Url = [Uri]::new([Uri]$Url, $next).AbsoluteUri
+        }
+        $leaf = [IO.Path]::GetFileName(([Uri]::new($Url, [UriKind]::RelativeOrAbsolute)).OriginalString.Split('?')[0])
+        if ($leaf -match '^[\w.\-]+\.(exe|msi)$') { return $leaf }
+    }
+    catch { }
+    return $Fallback
+}
+function Start-GuestWacDownload {
+    $folder = Get-ALFDownloadsFolder
+    $existing = Get-ALFGuestWacInstaller $folder $WacMinBytes
+    if ($existing -and [Windows.MessageBox]::Show($window, "$($existing.FullName) is already there.`n`nDownload the installer again?", 'Windows Admin Center', 'YesNo', 'Question') -ne 'Yes') { return }
+    if (-not (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue)) {
+        Write-GuestLog "BITS is not available here. Download the installer in the browser instead: $($AdminLinks.WacDownload)"
         return
     }
-    $command = "$AzureCliWinget; Write-Host ''; Write-Host 'When winget finishes, open a NEW PowerShell window and run: az version' -ForegroundColor Green"
+    $name = Resolve-GuestDownloadName $AdminLinks.WacDownload 'WindowsAdminCenter.exe'
+    $dest = Join-Path $folder $name
+    $temp = "$dest.download"
     try {
-        Start-Process powershell.exe -ArgumentList "-NoProfile -NoExit -Command `"$command`"" -WorkingDirectory $Here -ErrorAction Stop
-        Write-GuestLog "Started the Azure CLI install in its own window: $AzureCliWinget"
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        $job = Start-BitsTransfer -Source $AdminLinks.WacDownload -Destination $temp -Asynchronous -Priority Foreground -DisplayName $WacJobName -ErrorAction Stop
     }
-    catch { Write-GuestLog "Could not start the Azure CLI install: $($_.Exception.Message). Run this in PowerShell instead: $AzureCliWinget" }
+    catch {
+        $script:WacError = "BITS could not start: $($_.Exception.Message)"
+        Write-GuestLog "$script:WacError Download the installer in the browser instead: $($AdminLinks.WacDownload)"
+        return
+    }
+    $script:WacError = ''
+    $script:WacDownload = @{ JobId = $job.JobId; Temp = $temp; Dest = $dest; Started = Get-Date; Bytes = [int64]0; Total = [int64]0; State = 'Connecting' }
+    Write-GuestLog "Downloading the Windows Admin Center installer with BITS to $dest"
+}
+function Stop-GuestWacDownload([string]$Reason) {
+    $dl = $script:WacDownload
+    if (-not $dl) { return }
+    if (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue) { Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue | Remove-BitsTransfer -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+    $script:WacDownload = $null
+    Write-GuestLog "Windows Admin Center installer: $Reason"
+}
+#Checks the finished file and gives it its real name
+function Complete-GuestWacDownload {
+    $dl = $script:WacDownload
+    $script:WacDownload = $null
+    $bytes = (Get-Item -LiteralPath $dl.Temp -ErrorAction SilentlyContinue).Length
+    if ($bytes -lt $WacMinBytes) {
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $script:WacError = "The download is only $([math]::Round($bytes / 1MB, 1)) MB, so it is a web page, not the installer."
+        Write-GuestLog "Windows Admin Center installer: $script:WacError Download it in the browser instead: $($AdminLinks.WacDownload)"
+        return
+    }
+    Move-Item -LiteralPath $dl.Temp -Destination $dl.Dest -Force
+    $script:WacError = ''
+    Write-GuestLog ("Windows Admin Center installer downloaded ({0:N0} MB in {1:N1} min): {2}" -f ($bytes / 1MB), ((Get-Date) - $dl.Started).TotalMinutes, $dl.Dest)
+}
+#Follows the BITS job: finishes it when transferred, reports errors, keeps the progress for the card
+function Update-GuestWacDownload {
+    $dl = $script:WacDownload
+    if (-not $dl) { return }
+    $job = Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue
+    if (-not $job) {
+        $script:WacDownload = $null
+        $script:WacError = 'The BITS download disappeared - start it again.'
+        Write-GuestLog "Windows Admin Center installer: $script:WacError"
+        return
+    }
+    $state = "$($job.JobState)"
+    if ($state -eq 'Transferred') { Complete-BitsTransfer -BitsJob $job; Complete-GuestWacDownload; return }
+    if ($state -eq 'Error') {
+        $why = "$($job.ErrorDescription)".Trim()
+        Remove-BitsTransfer -BitsJob $job -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $script:WacDownload = $null
+        $script:WacError = "BITS stopped: $why"
+        Write-GuestLog "Windows Admin Center installer: $script:WacError Try again, or download it in the browser: $($AdminLinks.WacDownload)"
+        return
+    }
+    if ($state -eq 'Suspended') { Resume-BitsTransfer -BitsJob $job -Asynchronous | Out-Null }
+    $dl.State = $state
+    $dl.Bytes = [int64]$job.BytesTransferred
+    $dl.Total = if ($job.BytesTotal -ne [uint64]::MaxValue) { [int64]$job.BytesTotal } else { [int64]0 }
+}
+#A BITS download keeps going when the console is closed - pick it up again when it opens
+function Resume-GuestWacDownload {
+    if (-not (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue)) { return }
+    $job = Get-BitsTransfer -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $WacJobName | Select-Object -First 1
+    if (-not $job) { return }
+    $temp = "$(@($job.FileList)[0].LocalName)"
+    if ($temp -notlike '*.download') { return }
+    $script:WacDownload = @{ JobId = $job.JobId; Temp = $temp; Dest = $temp.Substring(0, $temp.Length - '.download'.Length); Started = $job.CreationTime; Bytes = [int64]0; Total = [int64]0; State = "$($job.JobState)" }
+    Write-GuestLog 'Picked up the Windows Admin Center installer download that was already running.'
+}
+function Get-GuestWacCheck {
+    $dl = $script:WacDownload
+    if ($dl) {
+        if ($dl.Total -gt 0) {
+            return New-ALFGuestCheck 'Running' ("{0:N0} % ({1:N0} of {2:N0} MB)" -f (100.0 * $dl.Bytes / $dl.Total), ($dl.Bytes / 1MB), ($dl.Total / 1MB))
+        }
+        $detail = if ($dl.State -eq 'TransientError') { 'Network problem - BITS is retrying.' } else { 'Connecting...' }
+        return New-ALFGuestCheck 'Running' $detail
+    }
+    $installer = Get-ALFGuestWacInstaller (Get-ALFDownloadsFolder) $WacMinBytes
+    if ($installer) { return New-ALFGuestCheck 'Done' ("{0} ({1:N0} MB) in Downloads" -f $installer.Name, ($installer.Length / 1MB)) }
+    if ($script:WacError) { return New-ALFGuestCheck 'Failed' $script:WacError }
+    return New-ALFGuestCheck 'NotDone' 'Not downloaded (optional).'
+}
+#Paints card 4: status on the right, progress bar and button text; refreshes every second while downloading
+function Update-GuestWacCard {
+    if (-not $script:WacCard) { return }
+    Update-GuestWacDownload
+    $check = Get-GuestWacCheck
+    Set-GuestCardState $script:WacCard $check
+    $card = $script:WacCard
+    if ($check.State -eq 'Running') { $card.status.Text = 'Downloading' }
+    if ($script:WacDownload) {
+        $card.download.Content = 'Stop download'
+        $card.progress.Visibility = 'Visible'
+        $card.progress.IsIndeterminate = $script:WacDownload.Total -le 0
+        if ($script:WacDownload.Total -gt 0) { $card.progress.Value = 100.0 * $script:WacDownload.Bytes / $script:WacDownload.Total }
+        if ($script:WacTimer -and -not $script:WacTimer.IsEnabled) { $script:WacTimer.Start() }
+    }
+    else {
+        $card.download.Content = 'Download Windows Admin Center'
+        $card.progress.Visibility = 'Collapsed'
+        if ($script:WacTimer) { $script:WacTimer.Stop() }
+    }
+    if ($card.folder) { $card.folder.Visibility = if ($check.State -eq 'Done') { 'Visible' } else { 'Collapsed' } }
+}
+#Shown once the installer is in Downloads: File Explorer opens there with the installer selected
+function Open-GuestWacFolder {
+    $folder = Get-ALFDownloadsFolder
+    $installer = Get-ALFGuestWacInstaller $folder $WacMinBytes
+    try {
+        if ($installer) { Start-Process explorer.exe -ArgumentList "/select,`"$($installer.FullName)`"" -ErrorAction Stop }
+        else { Start-Process explorer.exe -ArgumentList "`"$folder`"" -ErrorAction Stop }
+        Write-GuestLog "Opened the Downloads folder: $($folder)"
+    }
+    catch { Write-GuestLog "Could not open the Downloads folder $($folder): $($_.Exception.Message)" }
+}
+function Invoke-GuestWacButton {
+    if ($script:WacDownload) {
+        if ([Windows.MessageBox]::Show($window, 'Stop downloading the Windows Admin Center installer?', 'Windows Admin Center', 'YesNo', 'Question') -eq 'Yes') { Stop-GuestWacDownload 'download cancelled.' }
+    }
+    else { Start-GuestWacDownload }
+    Update-GuestWacCard
 }
 function Update-GuestDisplayButtons {
     if ($Role -eq 'Node') { return }
@@ -287,15 +463,35 @@ function Refresh-GuestStatus {
         $card.run.IsEnabled = -not $busy -and $check.RunAllowed
         $card.run.ToolTip = if ($check.RunAllowed) { 'Run this setup script.' } else { $check.Detail }
         $card.open.IsEnabled = Test-Path -LiteralPath (Join-Path $Here $task.Script)
-        if ($check.State -eq 'Done') { $done++ }
+        if ($check.State -eq 'Done' -and -not $task.Optional) { $done++ }
     }
     foreach ($name in 'btnDisplay','btnDisplay1080','btnDisplayTimeout') { $ui[$name].IsEnabled = -not $busy }
     Update-GuestDisplayButtons
-    $ui.txtProgress.Text = "$done of $($Tasks.Count) steps done"
+    $ui.txtProgress.Text = "$done of $(@($Tasks | Where-Object { -not $_.Optional }).Count) steps done"
     if ($Role -eq 'Node') {
         Refresh-GuestNodeDetails
         Update-GuestTargetVersionEditor
     }
+    Update-GuestDomainNote
+    Update-GuestWacCard
+}
+#The Admin console's "Wait until ContosoDC1..." note: yellow until the planned domain answers on the DC, then grey.
+#Only the colour and the status line change; it never enables or disables a step.
+function Set-GuestDomainNote($Note, [bool]$Ready, [string]$Detail) {
+    $palette = if ($Ready) { @{ Back='#EDEBE9'; Border='#C8C6C4'; Text='#605E5C' } } else { @{ Back='#FFF6D5'; Border='#DDBE5C'; Text='#5C4100' } }
+    $Note.Background = $Brush.ConvertFromString($palette.Back)
+    $Note.BorderBrush = $Brush.ConvertFromString($palette.Border)
+    foreach ($name in 'text', 'detail') { $Note.FindName($name).Foreground = $Brush.ConvertFromString($palette.Text) }
+    $Note.FindName('detail').Text = $Detail
+}
+function Update-GuestDomainNote {
+    if (-not $script:DomainNote) { return }
+    try {
+        $c = Get-ALFGuestScriptConfig $Here '08adm.Admin-Configure.ps1' @('DNSServer', 'DomainName')
+        $state = Get-ALFGuestDomainReady $DCName $c.DNSServer $c.DomainName
+        Set-GuestDomainNote $script:DomainNote $state.Ready $state.Detail
+    }
+    catch { Set-GuestDomainNote $script:DomainNote $false "Cannot check the domain yet: $($_.Exception.Message)" }
 }
 function New-GuestDestructiveDialog([string]$ComputerName) {
     $dialogXaml = @'
@@ -313,7 +509,7 @@ function New-GuestDestructiveDialog([string]$ComputerName) {
             <TextBlock Text="STOP" Foreground="White" FontSize="19" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
           <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="DESTRUCTIVE DISK CLEANUP" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
+            <TextBlock Name="txtHeading" Text="DESTRUCTIVE DISK OPERATIONS!" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
             <TextBlock Name="txtTarget" Foreground="White" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
           </StackPanel>
         </Grid>
@@ -421,6 +617,7 @@ function Start-GuestStep([string]$Id) {
             $target = ConvertTo-ALFGuestTargetVersion $script:NodeTargetVersion
             $argList += " -TargetSolutionVersionOverride `"$target`""
         }
+        if ($Role -eq 'Admin' -and $task.Part) { $argList += " -Part $($task.Part)" }
         $process = Start-Process powershell.exe -ArgumentList $argList -WorkingDirectory $Here -PassThru -ErrorAction Stop
         $script:Processes[$Id] = $process
         $script:Records[$Id].ProcessId = $process.Id
@@ -445,6 +642,8 @@ $script:Cards = @{}
 $script:Current = @{}
 $script:ArcValuesError = ''
 $script:TimeStatusError = ''
+$script:DomainNote = $null
+$script:WacTimer = $null
 $script:NodeTargetVersion = ''
 $script:NodeTargetVersionRemoved = $false
 if (Test-Path -LiteralPath $StateFile) {
@@ -579,7 +778,7 @@ $NodeDetailsXaml = @'
         <TextBlock Text="Target version (next Arc run):" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0"/>
         <ComboBox Name="txtTargetVersion" Grid.Column="1" FontFamily="Consolas" FontSize="13" Height="26" IsEditable="True" IsTextSearchEnabled="True">
           <ComboBox.ToolTip>
-            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  57   = revision; a re-release gets a higher number and Arc rejects the old one&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.57&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank + Apply = the version planned in the Planning Console, or a list to pick from if none was planned.&#x0a;Remove = no target version on this node, even if one was planned; Arc offers a list to pick from."/>
+            <TextBlock FontFamily="Consolas" FontSize="13" Text="Azure Local solution version: Major.YYMM.Build.Revision&#x0a;  12   = major line (12 = OS 26100 / 24H2, new deployments)&#x0a;  2610 = release train, YYMM (2610 = October 2026)&#x0a;  1004 = build family; copy it from Microsoft, do not guess&#x0a;  59   = revision; a re-release gets a higher number and Arc rejects the old one&#x0a;Pick a supported version from the list (newest first), e.g. 12.2610.1004.59&#x0a;Newer release: type its full version from Microsoft Learn&#x0a;'Azure Local release information'.&#x0a;Apply saves it on this node only; it is used the next time Arc runs.&#x0a;Blank + Apply = the version planned in the Planning Console, or a list to pick from if none was planned.&#x0a;Remove = no target version on this node, even if one was planned; Arc offers a list to pick from."/>
           </ComboBox.ToolTip>
           <ComboBox.ItemTemplate><DataTemplate><TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="{Binding}"/><Style.Triggers>
             <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - planned version, or pick when Arc runs)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
@@ -590,7 +789,7 @@ $NodeDetailsXaml = @'
                 ToolTip="Remove the target version on this node now. The next Arc run sends no version and offers a list to pick from, even if the Planning Console planned one. Apply a version (or blank) to undo."/>
       </Grid>
       <TextBlock Name="txtTargetVersionHelp" FontSize="12" Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,0"
-                 Text="Pick from the list or type 12.YYMM.Build.Revision (e.g. 12.2610.1004.57). Arc rejects replaced revisions; find new ones in 'Azure Local release information'. Blank = planned version; Remove = pick from a list when Arc runs."/>
+                 Text="Pick from the list or type 12.YYMM.Build.Revision (e.g. 12.2610.1004.59). Arc rejects replaced revisions; find new ones in 'Azure Local release information'. Blank = planned version; Remove = pick from a list when Arc runs."/>
     </StackPanel>
   </Border>
   <Border Grid.Column="1" BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="6,0,0,0">
@@ -603,37 +802,66 @@ $NodeDetailsXaml = @'
   </Border>
 </Grid>
 '@
-$AdminToolsXaml = @'
+#Admin cards 4 (Windows Admin Center) and 6 (deployment troubleshooter): numbered in line with the steps.
+#Card 4 has a status on the right for its installer download (Update-GuestWacCard); card 6 has no status.
+$AdminWacXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,2,0,6">
-  <StackPanel>
-    <TextBlock Text="Windows Admin Center and Azure CLI (optional)" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#0B5394"/>
-    <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
-               Text="Windows Admin Center 2611 adds virtualization mode (vMode) for managing Hyper-V hosts and VMs. Read what's new, download the installer, or install the Azure CLI with winget. These extras do not change the setup step status."/>
-    <WrapPanel>
-      <Button Name="btnWacWhatsNew" Content="WAC 2611: what's new" Width="190" Height="30" Margin="0,0,8,6"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
+    <Border Name="numBack" Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Windows Admin Center" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer."/>
+      <Button Name="btnWacWhatsNew" Content="WAC 2611: what's new" Width="190" Height="30" HorizontalAlignment="Left" Margin="0,0,0,6"
               ToolTip="Open the Windows Admin Center 2611 announcement (virtualization mode is now generally available) in the browser."/>
-      <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" Margin="0,0,8,6"
-              ToolTip="Open https://aka.ms/DownloadWAC in the browser to download the latest Windows Admin Center installer."/>
-      <Button Name="btnAzureCli" Content="Install Azure CLI (winget)" Width="220" Height="30" Margin="0,0,8,6"
-              ToolTip="Install the Azure CLI with winget in its own PowerShell window. Needs internet access."/>
-    </WrapPanel>
-    <TextBox Name="txtAdminLinks" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
-             FontFamily="Consolas" FontSize="13" TextWrapping="Wrap" Foreground="Gray"/>
-  </StackPanel>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6"
+                 Text="Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server."/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6" Text="Download the installer and install WAC A-mode."/>
+      <StackPanel Name="wacButtons" Orientation="Horizontal">
+        <Button Name="btnWacDownload" Content="Download Windows Admin Center" Width="250" Height="30" HorizontalAlignment="Left"
+                ToolTip="Download the latest Windows Admin Center installer (https://aka.ms/DownloadWAC) with BITS into your Downloads folder. It keeps going if you close the console - open it again to see the progress."/>
+        <Button Name="btnWacFolder" Content="Open Downloads Folder" Width="200" Height="30" Margin="8,0,0,0" Visibility="Collapsed"
+                ToolTip="Open your Downloads folder in File Explorer with the Windows Admin Center installer selected, ready to run."/>
+      </StackPanel>
+      <ProgressBar Name="wacProgress" Height="18" Minimum="0" Maximum="100" Foreground="#0B5394" Margin="0,6,0,0" Visibility="Collapsed"/>
+    </StackPanel>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+      <TextBlock Name="status" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="statusDetail" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
 </Border>
 '@
 $AdminDeployXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,2,0,6">
-  <StackPanel>
-    <TextBlock Text="Watch the Azure Local deployment" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#0B5394"/>
-    <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
-               Text="After you start the deployment in the Azure portal, open the troubleshooter to find the deployment logs on the nodes, see whether they are still being written, and tell a deployment that is progressing from one that has stalled. It only reads from the nodes and does not change the setup step status."/>
-    <WrapPanel>
-      <Button Name="btnDeployTroubleshooter" Content="Open deployment troubleshooter" Width="260" Height="30" Margin="0,0,8,6"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Monitor the Azure Local deployment" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="Once a deployment is started, progress of actions on the candidate nodes can be monitored with the &quot;Azure Local Deployment Troubleshooter&quot;, which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues."/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,0,0,6" Text="This read-only tool does not change any setup steps."/>
+      <Button Name="btnDeployTroubleshooter" Content="Open deployment troubleshooter" Width="260" Height="30" HorizontalAlignment="Left"
               ToolTip="Open the deployment troubleshooter in its own window. It connects to a node with PowerShell remoting (sign in as the node's local administrator)."/>
-    </WrapPanel>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
+#Shown after the networking step of the Admin console. Yellow until the domain is detected, then grey (Set-GuestDomainNote).
+$AdminWaitXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
+  <StackPanel>
+    <TextBlock Name="text" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#5C4100"/>
+    <TextBlock Name="detail" TextWrapping="Wrap" FontSize="13" Foreground="#5C4100" Margin="0,2,0,0"/>
   </StackPanel>
 </Border>
 '@
@@ -654,22 +882,50 @@ $ui.txtMachine.Text = "$env:COMPUTERNAME | $roleTitle | Scripts: $Here"
 $ui.txtNext.Text = $next
 #Azure Local nodes have no desktop: no File Explorer for the scripts folder, no display settings.
 if ($Role -eq 'Node') { $ui.btnFolder.Visibility = 'Collapsed'; $ui.btnDisplay.Visibility = 'Collapsed'; $ui.btnDisplay1080.Visibility = 'Collapsed'; $ui.btnDisplayTimeout.Visibility = 'Collapsed' }
-$count = 0
+#Optional Admin cards (Windows Admin Center, deployment troubleshooter) are numbered in line with the steps
+function Add-GuestInfoCard([string]$Xaml) {
+    $script:count++
+    $info = [Windows.Markup.XamlReader]::Parse($Xaml)
+    $info.FindName('num').Text = "$script:count"
+    $ui.panelTasks.Children.Add($info) | Out-Null
+    return $info
+}
+$script:count = 0
 foreach ($task in $Tasks) {
-    $count++
+    if ($task.CardBefore -eq 'Wac') {
+        $adminWac = Add-GuestInfoCard $AdminWacXaml
+        $ui.btnWacWhatsNew = $adminWac.FindName('btnWacWhatsNew')
+        $ui.btnWacDownload = $adminWac.FindName('btnWacDownload')
+        $ui.btnWacWhatsNew.Add_Click({ Open-GuestLink "the Windows Admin Center 2611 announcement" $AdminLinks.WacWhatsNew })
+        $ui.btnWacDownload.Add_Click({ Invoke-GuestWacButton })
+        $ui.btnWacFolder = $adminWac.FindName('btnWacFolder')
+        $ui.btnWacFolder.Add_Click({ Open-GuestWacFolder })
+        $script:WacCard = @{ numBack = $adminWac.FindName('numBack'); status = $adminWac.FindName('status'); statusDetail = $adminWac.FindName('statusDetail')
+                             download = $ui.btnWacDownload; folder = $ui.btnWacFolder; progress = $adminWac.FindName('wacProgress') }
+        $script:WacTimer = New-Object Windows.Threading.DispatcherTimer
+        $script:WacTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $script:WacTimer.Add_Tick({ Update-GuestWacCard })
+    }
+    $script:count++
     $row = [Windows.Markup.XamlReader]::Parse($RowXaml)
     $card = @{}
     foreach ($name in 'numBack','num','title','desc','script','run','open','status','statusDetail') { $card[$name]=$row.FindName($name) }
-    $card.num.Text = "$count"
+    $card.num.Text = "$script:count"
     $card.title.Text = $task.Title
     $card.desc.Text = $task.Text
-    $card.script.Text = $task.Script
+    $card.script.Text = if ($task.Part) { "$($task.Script) -Part $($task.Part)" } else { $task.Script }
     $id = $task.Id
     $path = Join-Path $Here $task.Script
     $card.run.Add_Click({ Start-GuestStep $id }.GetNewClosure())
     $card.open.Add_Click({ Start-Process notepad.exe -ArgumentList "`"$path`"" }.GetNewClosure())
     $script:Cards[$id] = $card
     $ui.panelTasks.Children.Add($row) | Out-Null
+    if ($task.NoteAfter) {
+        $note = [Windows.Markup.XamlReader]::Parse($AdminWaitXaml)
+        $note.FindName('text').Text = $task.NoteAfter
+        if ($task.NoteCheck -eq 'Domain') { $script:DomainNote = $note }
+        $ui.panelTasks.Children.Add($note) | Out-Null
+    }
 }
 if ($Role -eq 'Node') {
     $details = [Windows.Markup.XamlReader]::Parse($NodeDetailsXaml)
@@ -683,17 +939,9 @@ if ($Role -eq 'Node') {
     $ui.panelTasks.Children.Add($details) | Out-Null
 }
 if ($Role -eq 'Admin') {
-    $adminTools = [Windows.Markup.XamlReader]::Parse($AdminToolsXaml)
-    foreach ($name in 'btnWacWhatsNew','btnWacDownload','btnAzureCli','txtAdminLinks') { $ui[$name] = $adminTools.FindName($name) }
-    $ui.txtAdminLinks.Text = "WAC 2611 what's new: $($AdminLinks.WacWhatsNew)`r`nWAC download:         $($AdminLinks.WacDownload)`r`nAzure CLI:            $AzureCliWinget"
-    $ui.btnWacWhatsNew.Add_Click({ Open-GuestLink "the Windows Admin Center 2611 announcement" $AdminLinks.WacWhatsNew })
-    $ui.btnWacDownload.Add_Click({ Open-GuestLink 'the Windows Admin Center download' $AdminLinks.WacDownload })
-    $ui.btnAzureCli.Add_Click({ Start-GuestAzureCliInstall })
-    $ui.panelTasks.Children.Add($adminTools) | Out-Null
-    $adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
+    $adminDeploy = Add-GuestInfoCard $AdminDeployXaml
     $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
     $ui.btnDeployTroubleshooter.Add_Click({ Start-GuestDeploymentTroubleshooter })
-    $ui.panelTasks.Children.Add($adminDeploy) | Out-Null
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
@@ -713,9 +961,13 @@ $window.Add_Closing({
     }
 })
 Write-GuestLog 'Status is detected from this guest. Reopen the console after any restart.'
+if ($Role -eq 'Admin') {
+    Import-Module BitsTransfer -ErrorAction SilentlyContinue
+    Resume-GuestWacDownload
+}
 $work = [Windows.SystemParameters]::WorkArea
 $window.Width = [Math]::Min($window.Width, $work.Width)
 $window.Height = [Math]::Min($window.Height, $work.Height)
 Refresh-GuestStatus
 $timer.Start()
-try { $window.ShowDialog() | Out-Null } finally { $timer.Stop() }
+try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() } }

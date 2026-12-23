@@ -32,4 +32,29 @@ foreach ($entry in @(
         $passed++
     }
 }
-Write-Output "PASS: $passed creation/existing-VM action checks; no Hyper-V changes."
+
+#Script 03 turns Microsoft NDIS Capture off on both lab switches unless $NdisCapture is set
+$tokens = $null; $errors = $null
+$switchAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '03.Host-CreateVMSwitches.ps1'), [ref]$tokens, [ref]$errors)
+$setting = $switchAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$NdisCapture' } | Select-Object -First 1
+$loop = $switchAst.FindAll({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and $n.Body.Extent.Text -match 'Set-ALFSwitchCapture \$switchName \$NdisCapture' }, $true) | Select-Object -First 1
+if ($setting.Right.Extent.Text -ne '$false' -or $loop.Condition.Extent.Text -ne '$NATSwitchName, $StorageSwitchName') { throw 'NDIS Capture must default to off on both lab switches.' }
+$passed++
+. ([scriptblock]::Create($switchAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-ALFSwitchCapture' }, $true)[0].Extent.Text))
+function Write-Host { param($Object, $ForegroundColor) }
+function Get-VMSwitchExtension { param($VMSwitchName, $Name, $ErrorAction) if ($script:Extension) { [pscustomobject]@{ Name = $Name; Enabled = $script:Extension -eq 'on' } } }
+function Enable-VMSwitchExtension { param($VMSwitchName, $Name, $ErrorAction) $script:Changes += "enable $VMSwitchName $Name" }
+function Disable-VMSwitchExtension { param($VMSwitchName, $Name, $ErrorAction) $script:Changes += "disable $VMSwitchName $Name" }
+foreach ($case in @(
+    @{ Now = 'on'; Want = $false; Change = 'disable StorageSwitch Microsoft NDIS Capture' },
+    @{ Now = 'off'; Want = $false; Change = '' },
+    @{ Now = 'off'; Want = $true; Change = 'enable StorageSwitch Microsoft NDIS Capture' },
+    @{ Now = 'on'; Want = $true; Change = '' },
+    @{ Now = ''; Want = $false; Change = '' }
+)) {
+    $script:Extension = $case.Now; $script:Changes = @()
+    Set-ALFSwitchCapture 'StorageSwitch' $case.Want
+    if (($script:Changes -join ';') -ne $case.Change) { throw "NDIS Capture from '$($case.Now)' to $($case.Want): expected '$($case.Change)', got '$($script:Changes -join ';')'." }
+    $passed++
+}
+Write-Output "PASS: $passed creation/existing-VM action and switch extension checks; no Hyper-V changes."

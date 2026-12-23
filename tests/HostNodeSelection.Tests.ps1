@@ -67,6 +67,7 @@ try {
     $tokens = $null; $errors = $null
     $consoleAst = [Management.Automation.Language.Parser]::ParseInput($consoleText, [ref]$tokens, [ref]$errors)
     $RowXaml = ($tokens | Where-Object { $_.Kind -eq 'HereStringLiteral' -and $_.Value.StartsWith('<Border ') } | Select-Object -First 1).Value
+    $NoteXaml = ($tokens | Where-Object { $_.Kind -eq 'HereStringLiteral' -and $_.Value.StartsWith('<Border ') -and $_.Value.Contains('#FFF6D5') } | Select-Object -First 1).Value
     $DCName = 'ContosoDC1'; $AdminStationName = 'AdminBox'
     $NodeNames = @($planned); $Here = $fixtureRoot; $StateFile = Join-Path $fixtureRoot 'run-state.json'
     $tasksCode = $consoleAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$Tasks' } | Select-Object -First 1
@@ -83,6 +84,11 @@ try {
     $script:Refreshes = 0
     Update-Buttons
     Assert ($script:Rows.Nodes.nodeOptions.Visibility -eq 'Visible' -and $script:Rows.Prepare.nodeOptions.Visibility -eq 'Collapsed') 'Only step 9 exposes node fields.'
+    $panel = @($ui.panelTasks.Children)
+    $banner = $panel[2].FindName('text')
+    Assert ($panel.Count -eq 4 -and $panel[1].FindName('title').Text -eq 'Create the Azure Local node VMs' -and $panel[3].FindName('title').Text -eq 'Prepare the nodes' -and $banner -and -not $panel[2].FindName('run')) 'A guidance banner (no Run button) sits between step 9 and step 10.'
+    Assert ($banner.Text -ceq 'Once the node VMs are created, open the Hyper-V console of each node and complete the Azure Stack HCI OS installation. Set a password for the "Administrator" account that is long and complex - min 14 characters with complexity. Then proceed to the next step.') 'The step 9 banner has the exact guidance text.'
+    Assert ($panel[0].FindName('num').Text -eq '1' -and $panel[1].FindName('num').Text -eq '2' -and $panel[3].FindName('num').Text -eq '3') 'The banner does not take a step number.'
     $nodeRow = $script:Rows.Nodes
     Assert ($nodeRow.nodeCount.Items.Count -eq 15 -and [int]$nodeRow.nodeCount.SelectedItem -eq 2 -and $nodeRow.nodeBoxes.Count -eq 2 -and $nodeRow.nodeNamePanel.Children.Count -eq 2) 'Step 9 offers 2-16 nodes and starts with the applied pair.'
     Assert ($nodeRow.nodeBoxes[0].Text -eq $planned[0] -and $nodeRow.nodeBoxes[1].Text -eq $planned[1] -and $nodeRow.run.IsEnabled) 'Applied names fill the boxes without pending edits.'
@@ -96,6 +102,8 @@ try {
     Assert ($script:Rows.Nodes.run.IsEnabled -and $script:Rows.Prepare.run.IsEnabled) 'Apply enables both node steps.'
     Assert ($script:Rows.Nodes.desc.Text -match 'AzL2001Node3 and AzL2001Node4') 'Description must show applied names.'
     Assert ($script:Rows.Prepare.desc.Text -match 'AzL2001Node3 and AzL2001Node4' -and $script:Rows.Prepare.desc.Text -match 'Launch-ALFNodeConsole.cmd') 'Prepare must show the updated destinations and launcher.'
+    $bullet = [char]0x2022
+    Assert ($script:Rows.Prepare.desc.Text -ceq "$bullet Targets the VM names applied in step 9: AzL2001Node3 and AzL2001Node4`n$bullet Confirm Hyper-V Time Synchronization is disabled`n$bullet Copy configuration script files into C:\ISO of each VM`n$bullet Use `"C:\ISO\Launch-ALFNodeConsole.cmd`" in each node VM (SConfig option 15 to get PowerShell prompt)" -and (Get-Task 'Prepare').Text -ceq $script:Rows.Prepare.desc.Text) 'Step 10 shows its four bullets with the applied names.'
     Assert (-not $script:RunState.ContainsKey('Nodes') -and -not $script:RunState.ContainsKey('Prepare') -and $script:RunState.ContainsKey('Disk')) 'Apply clears only node run history.'
     foreach ($reserved in @($DCName, $AdminStationName, $env:COMPUTERNAME)) {
         Assert-Throws { Set-HostNodeNames @($reserved, 'Node4') } 'Reserved VM/host names must be rejected.'
@@ -236,9 +244,10 @@ try {
         Set-Content -LiteralPath (Join-Path $deliverySources $name) -Value 'fixture only'
     }
     Copy-Item -LiteralPath (Join-Path $deliverySources '12.Node-Configure.ps1') -Destination $deliveryNode
-    Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'A generated host script alone must not mark Prepare done.'
+    $noReceipt = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+    Assert ($noReceipt.State -eq 'Attention' -and $noReceipt.Detail -ceq "Node3: Not Synchronized`nCopies last verified: never") 'A generated host script alone must not mark Prepare done.'
     $deliveryReceipt = @{
-        NodeName = 'Node3'; VMId = 'vm-3'; VerifiedUtc = [DateTime]::UtcNow.ToString('o')
+        NodeName = 'Node3'; VMId = 'vm-3'; VerifiedUtc = '2026-12-21T23:51:30.0000000Z'
         TemplateHash = (Get-FileHash -LiteralPath (Join-Path $deliverySources '12.Node-Configure.ps1')).Hash
         PrepareScriptHash = (Get-FileHash -LiteralPath (Join-Path $deliverySources '11.Host-PrepareNodes.ps1')).Hash
         Files = @(Get-ChildItem -LiteralPath $deliverySources -File | Where-Object Name -ne '11.Host-PrepareNodes.ps1' | ForEach-Object {
@@ -247,18 +256,28 @@ try {
     }
     $deliveryReceiptPath = Join-Path $deliveryNode 'ALFNodeDelivery.json'
     $deliveryReceipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $deliveryReceiptPath
-    Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Done') 'A matching verified-delivery receipt must be accepted.'
-    Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'new-vm-id').State -eq 'Attention') 'Recreated VMs must not reuse old delivery receipts.'
+    $verifiedLocal = [DateTimeOffset]::Parse('2026-12-21T23:51:30Z', [Globalization.CultureInfo]::InvariantCulture).LocalDateTime.ToString("yyyy-MM-dd 'at' HH:mm", [Globalization.CultureInfo]::InvariantCulture)
+    $synced = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+    Assert ($synced.State -eq 'Done' -and $synced.Detail -ceq "Node3: Synchronized`nCopies last verified: $verifiedLocal") 'A matching verified-delivery receipt must be accepted, with the verification shown in host local time.'
+    $recreated = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'new-vm-id'
+    Assert ($recreated.State -eq 'Attention' -and $recreated.Detail -ceq "Node3: Not Synchronized`nCopies last verified: never") 'Recreated VMs must not reuse old delivery receipts.'
+    $absent = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources ''
+    Assert ($absent.State -eq 'Attention' -and $absent.Detail -ceq 'Node3: Absent') 'A node VM that does not exist shows Absent, not Not Synchronized.'
     foreach ($name in 'ALFGuestStatus.ps1', 'ALFGuestDisplay.ps1') {
         $savedHash = ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash
         ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash = 'stale helper'
         $deliveryReceipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $deliveryReceiptPath
-        Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Both shared helpers are mandatory verified guest files.'
+        $helperCheck = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+        Assert ($helperCheck.State -eq 'Attention' -and $helperCheck.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: $name - run step 10") 'Both shared helpers are mandatory verified guest files, and the status names the one that differs.'
         ($deliveryReceipt.Files | Where-Object Name -eq $name).Hash = $savedHash
     }
     $deliveryReceipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $deliveryReceiptPath
     Set-Content -LiteralPath (Join-Path $deliverySources 'Launch-ALFNodeConsole.cmd') -Value 'changed fixture'
-    Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Updated console files must invalidate old delivery receipts.'
+    $stale = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+    Assert ($stale.State -eq 'Attention' -and $stale.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: Launch-ALFNodeConsole.cmd - run step 10") 'Updated console files must invalidate old delivery receipts; the status shows when the old copies were verified and which file changed.'
+    foreach ($name in '11.Host-PrepareNodes.ps1', 'ALFGuestConsole.ps1') { Add-Content -LiteralPath (Join-Path $deliverySources $name) -Value 'newer build' }
+    $stale = Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3'
+    Assert ($stale.Detail -ceq "Node3: Not Synchronized`nCopies last verified: $verifiedLocal`nChanged since: 3 files - run step 10") 'More than two changed files are counted instead of listed.'
     Set-Content -LiteralPath $deliveryReceiptPath -Value '{broken'
     Assert ((Get-ALFNodeDeliveryCheck 'Node3' $deliveryNode $deliverySources 'vm-3').State -eq 'Attention') 'Corrupt receipts must fail closed.'
     $isoName = 'AzureLocal24H2.26100.32230.LCM.12.2609.0.3009.x64.en-us.iso'
@@ -319,6 +338,22 @@ try {
         Assert ($ProgressPreference -eq 'Continue') 'Hiding the bar does not change the console''s own progress setting.'
     }
     finally { Remove-Item function:Get-Service, function:Get-WindowsFeature; $ProgressPreference = $progressBefore }
+    #Step 9 status: one line per planned node with its Hyper-V state, or Absent
+    $savedNodeNames = $NodeNames
+    function Get-VM { param($Name, $ErrorAction) if ($script:VmStates.ContainsKey($Name)) { [pscustomobject]@{ Name = $Name; State = $script:VmStates[$Name] } } }
+    try {
+        $NodeNames = @('AzL2001Node1', 'AzL2001Node2', 'AzL2001Node3')
+        $nodesTask = [pscustomobject]@{ Id = 'Nodes' }
+        $script:VmStates = @{ AzL2001Node1 = 'Running'; AzL2001Node2 = 'Off' }
+        $nodesCheck = Get-TaskCheck $nodesTask
+        Assert ($nodesCheck.State -eq 'Attention' -and $nodesCheck.Detail -ceq "AzL2001Node1: Running`nAzL2001Node2: Off`nAzL2001Node3: Absent") 'Step 9 lists every planned node with its state, and Absent for a VM not created yet.'
+        $script:VmStates.AzL2001Node3 = 'Running'
+        Assert ((Get-TaskCheck $nodesTask).State -eq 'Done') 'Step 9 is done when every planned node VM exists.'
+        $script:VmStates = @{}
+        $nodesCheck = Get-TaskCheck $nodesTask
+        Assert ($nodesCheck.State -eq 'NotDone' -and $nodesCheck.Detail -ceq "AzL2001Node1: Absent`nAzL2001Node2: Absent`nAzL2001Node3: Absent") 'Before step 9 runs, every node shows Absent.'
+    }
+    finally { Remove-Item function:Get-VM; $NodeNames = $savedNodeNames }
     $consoleAst = Read-Ast (Join-Path $root 'ALFHostConsole.ps1')
     $windowXaml = $consoleAst.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('<Window ') }, $true).Value
     $hostWindow = [Windows.Markup.XamlReader]::Parse($windowXaml)

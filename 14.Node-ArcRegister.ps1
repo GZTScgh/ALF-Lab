@@ -1,5 +1,5 @@
 ﻿######################  14.Node-ArcRegister.ps1  ######################
-# Version: ALF Lab Builder 2.2.02   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # REGISTER NODE WITH AZURE ARC
 #
 # RUN ON: INSIDE each node (SConfig option 15 -> PowerShell), one node at a time
@@ -44,20 +44,20 @@ $Region = "{{ArcRegion}}"   #set in the Lab Builder
 #       The Node Console's "Target version (next Arc run)" box overrides it for one node
 #       without editing this file, and its Remove button sends no version at all (pick from
 #       the list) even when one was planned.
-#LEARN: Version format is Major.YYMM.Build.Revision, for example 12.2610.1004.57:
+#LEARN: Version format is Major.YYMM.Build.Revision, for example 12.2610.1004.59:
 #         12   = major line (12 = Azure Local OS 26100 / 24H2, used for new deployments)
 #         2610 = release train as year + month (2610 = October 2026)
 #         1004 = build family - Microsoft moves it forward every few months; copy it, do not guess
-#         57   = revision - a re-release of the same train gets a higher number
-#       Supported examples: 12.2611.1004.10, 12.2609.1003.7 (the Planning Console and Node Console
+#         59   = revision - a re-release of the same train gets a higher number
+#       Supported examples: 12.2611.1004.13, 12.2609.1003.7 (the Planning Console and Node Console
 #       offer the current supported versions in a drop-down list).
-#LEARN: When Microsoft re-releases a train (12.2610.1004.55 was replaced by 12.2610.1004.57), Arc
+#LEARN: When Microsoft re-releases a train (12.2610.1004.57 was replaced by 12.2610.1004.59), Arc
 #       registration rejects the older revision: "Given TargetSolutionVersion : <version> is not valid".
 #       Always use the newest revision listed on Microsoft Learn.
 #       For a release newer than the list, copy the full version from the Microsoft Learn page
 #       "Azure Local release information" (or pick it from the list when this is left blank).
 $TargetSolutionVersion = "{{TargetSolutionVersion}}"   #set in the Lab Builder (blank = pick from a list)
-#$TargetSolutionVersion = "12.2610.1004.57"   #<-- example of pinning a version
+#$TargetSolutionVersion = "12.2610.1004.59"   #<-- example of pinning a version
 if ($TargetSolutionVersionOverride) { $TargetSolutionVersion = $TargetSolutionVersionOverride }
 
 #Show the cmdlet's internal detail as it runs ($true = more learning output)
@@ -78,7 +78,7 @@ if ($NoTargetSolutionVersion) {
     $TargetSolutionVersion = ''
 }
 if ($TargetSolutionVersion -and $TargetSolutionVersion -notmatch '^[0-9]+(\.[0-9]+){3}$') {
-    throw "Target solution version '$TargetSolutionVersion' must be blank or four numbers like 12.2610.1004.57. Fix it in the Planning Console and roll out again, or set it in the Node Console."
+    throw "Target solution version '$TargetSolutionVersion' must be blank or four numbers like 12.2610.1004.59. Fix it in the Planning Console and roll out again, or set it in the Node Console."
 }
 
 #Explain the most common target-version failure: a revision Microsoft has replaced with a newer one

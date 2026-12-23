@@ -43,14 +43,31 @@ try {
         Assert ($values.Contains($value)) 'Show the delivered Azure target and actual machine used by the Arc script.'
     }
     Assert ($values.Contains('(Choose when the script runs)')) 'Blank target solution version describes the existing interactive selection.'
+    $osLines = @(Get-ALFGuestCurrentVersionLines ([pscustomobject]@{ Product = 'Azure Stack HCI'; Version = '24H2'; Build = '26100.33822' }))
+    Assert ($osLines[0] -ceq 'Current version: Azure Stack HCI 24H2, OS build 26100.33822' -and $osLines[1] -ceq '                 = 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59') 'A build shared by two releases lists every matching solution version, newest first.'
+    Assert ((@(Get-ALFGuestCurrentVersionLines ([pscustomobject]@{ Product = 'Azure Stack HCI'; Version = '24H2'; Build = '26100.33438' }))[1]) -ceq '                 = 12.2609.1003.7') 'A build with one release names it.'
+    Assert ((@(Get-ALFGuestCurrentVersionLines ([pscustomobject]@{ Product = 'Azure Stack HCI'; Version = '24H2'; Build = '26100.99999' }))[1]) -match "^ {17}= not in the built-in table .*'Azure Local release information'$") 'An unknown build says so instead of guessing.'
+    $tableBuilds = @((Get-ALFOsBuildSolutionVersions).Keys)
+    $tableVersions = @((Get-ALFOsBuildSolutionVersions).Values | ForEach-Object { $_ })
+    Assert ($tableBuilds.Count -eq @($tableBuilds | Select-Object -Unique).Count -and $tableVersions.Count -eq @($tableVersions | Select-Object -Unique).Count -and @(Get-ALFTargetSolutionVersionChoices | Where-Object { $_ -and $_ -notin $tableVersions }).Count -eq 0) 'Each build and solution version appears once, and every target-list version has its OS build.'
+    $os = Get-ALFGuestOsBuild
+    Assert ($os.Build -match '^\d+\.\d+$' -and $os.Product) 'The OS product and full build (with update revision) are read from this machine.'
+    function Get-ALFGuestOsBuild { [pscustomobject]@{ Product = 'Azure Stack HCI'; Version = '24H2'; Build = '26100.33438' } }
+    $valueLines = @((Get-ALFGuestArcSettingsText $folder) -split "`r`n")
+    $at = [array]::IndexOf($valueLines, ($valueLines | Where-Object { $_ -like 'Current version:*' } | Select-Object -First 1))
+    Assert ($valueLines[$at - 1] -like 'Region:*' -and $valueLines[$at] -ceq 'Current version: Azure Stack HCI 24H2, OS build 26100.33438' -and $valueLines[$at + 1] -ceq '                 = 12.2609.1003.7' -and $valueLines[$at + 2] -like 'Target version:*') 'Current version sits right above Target version in the Arc values.'
+    function Get-ALFGuestOsBuild { throw 'registry unavailable' }
+    Assert ((Get-ALFGuestArcSettingsText $folder).Contains('Current version: unavailable (registry unavailable)')) 'If the OS cannot be read, the Arc values still show, with the reason.'
+    Remove-Item function:Get-ALFGuestOsBuild
+    . (Join-Path $root 'ALFGuestStatus.ps1')
     Assert ((Get-ALFGuestArcSettingsText $folder ' 12.2602.1002.11 ').Contains('12.2602.1002.11 (node override)')) 'Show the applied node override as the next Arc target.'
     foreach ($invalid in '12.2602', '12.2602.1002.x', '12.2602.1002.10"; Get-Date') {
         Assert-Throws { ConvertTo-ALFGuestTargetVersion $invalid } 'Reject malformed or executable target text before saving or constructing launch arguments.'
     }
     $choices = @(Get-ALFTargetSolutionVersionChoices)
     $known = @($choices | Select-Object -Skip 1)
-    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.10' -and $known -contains '12.2610.1004.57') 'Version list starts with blank (pick on the node) then the newest supported release.'
-    foreach ($replaced in '12.2611.1004.9','12.2610.1004.55','12.2610.1004.54','12.2610.1004.50') {
+    Assert ($choices[0] -eq '' -and $known.Count -ge 1 -and $known[0] -eq '12.2611.1004.13' -and $known -contains '12.2610.1004.59') 'Version list starts with blank (pick on the node) then the newest supported release.'
+    foreach ($replaced in '12.2611.1004.12','12.2611.1004.10','12.2611.1004.9','12.2610.1004.57','12.2610.1004.55','12.2610.1004.54','12.2610.1004.50') {
         Assert ($known -notcontains $replaced) "Replaced revision $replaced is not offered - Arc rejects it."
     }
     foreach ($choice in $known) {
@@ -60,27 +77,28 @@ try {
     Assert (@($choices | Select-Object -Unique).Count -eq $choices.Count) 'Version list has no duplicates.'
     $custom = @(Get-ALFTargetSolutionVersionChoices ' 12.2612.1005.1 ')
     Assert ($custom.Count -eq $choices.Count + 1 -and $custom[-1] -eq '12.2612.1005.1') 'A saved version missing from the list is appended once, trimmed.'
-    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.57').Count -eq $choices.Count) 'A listed version is not duplicated.'
+    Assert (@(Get-ALFTargetSolutionVersionChoices '12.2610.1004.59').Count -eq $choices.Count) 'A listed version is not duplicated.'
     $replacedMap = Get-ALFReplacedTargetSolutionVersions
     foreach ($old in $replacedMap.Keys) {
         Assert ($known -contains $replacedMap[$old]) "Replaced version $old points at a version offered in the list."
     }
-    Assert ((Get-ALFTargetSolutionVersionReplacement ' 12.2610.1004.55 ') -eq '12.2610.1004.57') 'The reported failing version maps to its newer revision (trimmed).'
+    Assert ((Get-ALFTargetSolutionVersionReplacement '12.2611.1004.12') -eq '12.2611.1004.13' -and (Get-ALFTargetSolutionVersionReplacement '12.2611.1004.10') -eq '12.2611.1004.13' -and (Get-ALFTargetSolutionVersionReplacement '12.2610.1004.57') -eq '12.2610.1004.59') 'Revisions superseded in December 2026 (.12, .10, .57) map to the newest revision of their release.'
+    Assert ((Get-ALFTargetSolutionVersionReplacement ' 12.2610.1004.55 ') -eq '12.2610.1004.59') 'The reported failing version maps to its newest revision (trimmed).'
     $warning = Get-ALFTargetSolutionVersionWarning '12.2610.1004.55'
-    Assert ($warning.Contains('12.2610.1004.57') -and $warning.Contains('not valid')) 'The warning names the newer revision and the Arc error it prevents.'
+    Assert ($warning.Contains('12.2610.1004.59') -and $warning.Contains('not valid')) 'The warning names the newer revision and the Arc error it prevents.'
     Assert ((Get-ALFTargetSolutionVersionWarning '') -eq '' -and (Get-ALFTargetSolutionVersionWarning '12.2612.1005.1') -eq '') 'Blank and unknown newer versions are not flagged.'
     $values = Get-ALFGuestArcSettingsText $folder '12.2610.1004.55'
-    Assert ($values.Contains('Target version:  12.2610.1004.55 (node override)') -and $values.Contains('WARNING:') -and $values.Contains('12.2610.1004.57')) 'The Arc values panel warns about a replaced override and names the newer revision.'
-    Assert (-not (Get-ALFGuestArcSettingsText $folder '12.2610.1004.57').Contains('WARNING')) 'A current revision shows no warning.'
-    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.55').Contains('12.2610.1004.57') -and (Get-ALFGuestArcTargetWarning $folder '') -eq '') 'The Arc guard checks the override, and a blank delivered default needs no warning.'
+    Assert ($values.Contains('Target version:  12.2610.1004.55 (node override)') -and $values.Contains('WARNING:') -and $values.Contains('12.2610.1004.59')) 'The Arc values panel warns about a replaced override and names the newer revision.'
+    Assert (-not (Get-ALFGuestArcSettingsText $folder '12.2610.1004.59').Contains('WARNING')) 'A current revision shows no warning.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.55').Contains('12.2610.1004.59') -and (Get-ALFGuestArcTargetWarning $folder '') -eq '') 'The Arc guard checks the override, and a blank delivered default needs no warning.'
     Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2602.1002.10"').Replace('"LabRG"', '"UpdatedRG"'))
     $values = Get-ALFGuestArcSettingsText $folder
     Assert ($values.Contains('12.2602.1002.10') -and $values.Contains('UpdatedRG') -and -not $values.Contains('Resource group:  LabRG')) 'Reread pinned versions and edited delivered inputs instead of caching planning values.'
     Assert ((Get-ALFGuestArcSettingsText $folder '').Contains('Target version:  12.2602.1002.10')) 'Clearing the node override returns to a pinned delivered default, not an unconditional empty version.'
     Assert-Throws { Get-ALFGuestArcSettingsText $root } 'Unfilled registration inputs are reported, not shown as a usable target.'
     Set-Content -LiteralPath $arcPath -Value ($arcSource.Replace('$TargetSolutionVersion = ""', '$TargetSolutionVersion = "12.2610.1004.55"'))
-    Assert ((Get-ALFGuestArcTargetWarning $folder '').Contains('12.2610.1004.57') -and (Get-ALFGuestArcSettingsText $folder).Contains('WARNING:')) 'A replaced version pinned by the planning values is flagged when no override is set.'
-    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.57') -eq '') 'A current override wins over a replaced delivered default.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '').Contains('12.2610.1004.59') -and (Get-ALFGuestArcSettingsText $folder).Contains('WARNING:')) 'A replaced version pinned by the planning values is flagged when no override is set.'
+    Assert ((Get-ALFGuestArcTargetWarning $folder '12.2610.1004.59') -eq '') 'A current override wins over a replaced delivered default.'
     $values = Get-ALFGuestArcSettingsText $folder '' $true
     Assert ($values.Contains('Target version:  (removed on this node - choose when the script runs)') -and -not $values.Contains('WARNING') -and $values.Contains('Resource group:  LabRG')) 'A removed node target replaces a planned (even replaced) version with a pick-from-list note and keeps the other values.'
     Assert ((Get-ALFGuestArcTargetWarning $folder '' $true) -eq '') 'A removed node target needs no replaced-version warning.'
@@ -108,7 +126,7 @@ try {
         $global:LASTEXITCODE = $priorExit
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath 'function:w32tm.exe'
     }
-    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01') {
+    foreach ($version in '2.0.7','2.0.14','2.0.15','2.0.16','2.0.17','2.0.18','2.0.19','2.0.20','2.0.21','2.0.22','2.0.23','2.1.0','2.1.1','2.1.2','2.1.3','2.1.4','2.1.5','2.1.6','2.1.7','2.1.8','2.1.9','2.2.0','2.1.11','2.1.12','2.1.13','2.2.00','2.2.01','2.2.02','2.2.03','2.2.04','2.2.05','2.2.06') {
         $saved = [pscustomobject]@{
             Role='Node'; Version=$version
             Steps=[pscustomobject]@{
@@ -116,13 +134,13 @@ try {
                 Configure=[pscustomobject]@{ Confirmed=$true; ConfirmedAt='old'; Started='start'; ResultPath='receipt'; ProcessId=42; ProcessStarted='UTC' }
             }
         }
-        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.02' @('Configure','Arc')
+        $records = ConvertTo-ALFGuestRecords $saved 'Node' '2.2.07' @('Configure','Arc')
         Assert ($records.Configure.Started -eq 'start' -and $records.Configure.ProcessId -eq 42 -and $records.Configure.ProcessStarted -eq 'UTC' -and $records.Configure.ResultPath -eq 'receipt') 'Preserve compatible execution/process metadata.'
         Assert (-not $records.ContainsKey('Ready') -and -not $records.Configure.ContainsKey('Confirmed')) 'Discard manual cards and confirmation proof.'
     }
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.02' @('Network') } 'Reject cross-role state.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'DC' '2.2.07' @('Network') } 'Reject cross-role state.'
     $saved.Version='9.0.0'
-    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.02' @('Configure') } 'Reject unsupported state releases.'
+    Assert-Throws { ConvertTo-ALFGuestRecords $saved 'Node' '2.2.07' @('Configure') } 'Reject unsupported state releases.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{Confirmed=$true} $false $null '').State -eq 'NotDone') 'Old confirmations never turn a step green.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'NotDone' 'Missing') @{} $false @{ExitCode=0} '').State -eq 'Attention') 'Successful exit is not configuration completion.'
     Assert ((Resolve-ALFGuestTaskState (New-ALFGuestCheck 'Done' 'Detected') @{} $true $null '').State -eq 'Running') 'Running process remains visible.'
@@ -150,6 +168,7 @@ try {
     function Get-DnsClientServerAddress { param($InterfaceIndex,$AddressFamily,$ErrorAction) [pscustomobject]@{ServerAddresses=$script:DNS} }
     function Get-ItemProperty {
         param($Path,$ErrorAction)
+        if ("$Path" -match 'Uninstall') { return $script:CliEntries }
         if ($Path -like '*ComputerName') { return [pscustomobject]@{ComputerName=$script:PendingName} }
         return [pscustomobject]@{fDenyTSConnections=0}
     }
@@ -257,12 +276,86 @@ try {
     $script:ModuleInstalled=$false
     Assert ((Get-ALFGuestTaskCheck $artifactsTask DC $folder).State -eq 'NotDone') 'Missing AD preparation module is not done.'
     $script:Computer.Name='ContosoADM1'; $script:Computer.Domain='contosolab.local'; $script:IP='10.44.0.11'; $script:DNS=@('10.44.0.10')
-    $adminTask=@{Id='Configure';Script='08adm.Admin-Configure.ps1'}
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'Done') 'Admin completion includes actual management tools and domain membership.'
+    $toolsTask=@{Id='Tools';Script='08adm.Admin-Configure.ps1'}
+    $adminNetTask=@{Id='Network';Script='08adm.Admin-Configure.ps1'}
+    $identityTask=@{Id='Identity';Script='08adm.Admin-Configure.ps1'}
+    Assert ((Get-ALFGuestTaskCheck $toolsTask Admin $folder).State -eq 'Done' -and (Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'Done' -and (Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'Done') 'All three admin steps are detected on a finished admin station.'
     $script:ToolsInstalled=$false
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'NotDone') 'Missing admin tools prevent false completion.'
-    $script:ToolsInstalled=$true; $script:SecureChannel=$false
-    Assert ((Get-ALFGuestTaskCheck $adminTask Admin $folder).State -eq 'Attention') 'Pending/broken domain connectivity does not falsely complete admin setup.'
+    Assert ((Get-ALFGuestTaskCheck $toolsTask Admin $folder).State -eq 'NotDone' -and (Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'Done') 'Missing admin tools only affect the tools step.'
+    $script:ToolsInstalled=$true
+    $script:Computer.Name='WIN-NEW'; $script:Computer.PartOfDomain=$false; $script:Computer.Domain='WORKGROUP'; $script:PendingName='WIN-NEW'
+    $netCheck = Get-ALFGuestTaskCheck $adminNetTask Admin $folder
+    Assert ($netCheck.State -eq 'Done' -and $netCheck.Detail -eq '10.44.0.11/24' -and (Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'NotDone') 'Networking is done before the rename and join; identity is not.'
+    $script:PendingName='ContosoADM1'
+    $idCheck = Get-ALFGuestTaskCheck $identityTask Admin $folder
+    Assert ($idCheck.State -eq 'Attention' -and $idCheck.RestartRequired -and -not $idCheck.RunAllowed) 'After the rename and join, identity asks for the restart.'
+    $script:Computer.Name='ContosoADM1'; $script:PendingName='ContosoADM1'
+    Assert ((Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'NotDone') 'The right name without the domain join is not done.'
+    $script:Computer.PartOfDomain=$true; $script:Computer.Domain='contosolab.local'; $script:DNS=@('10.44.0.99')
+    Assert ((Get-ALFGuestTaskCheck $adminNetTask Admin $folder).State -eq 'NotDone') 'DNS that does not point to the DC leaves networking not done.'
+    $script:DNS=@('10.44.0.10'); $script:SecureChannel=$false
+    Assert ((Get-ALFGuestTaskCheck $identityTask Admin $folder).State -eq 'Attention') 'Pending/broken domain connectivity does not falsely complete admin setup.'
+    $script:SecureChannel=$true
+    #Domain note on the Admin console: a real TCP check, then the domain check with the network mocked
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start(); $openPort = $listener.LocalEndpoint.Port
+    try { Assert (Test-ALFGuestTcpPort '127.0.0.1' $openPort) 'A listening port answers.' } finally { $listener.Stop() }
+    Assert (-not (Test-ALFGuestTcpPort '127.0.0.1' $openPort 200)) 'A closed port does not answer.'
+    & {
+        function Test-ALFGuestTcpPort { param($Address, $Port, $TimeoutMs) $script:Probed += "$Address`:$Port"; $Port -in $script:OpenPorts }
+        function Resolve-DnsName {
+            param($Name, $Type, $Server, [switch]$TcpOnly, [switch]$DnsOnly, [switch]$QuickTimeout, $ErrorAction)
+            $script:DnsAsked = "$Name|$Type|$Server|$TcpOnly|$DnsOnly"
+            if (-not $script:HasSrv) { throw 'DNS name does not exist' }
+            [pscustomobject]@{ Type = 'SRV'; NameTarget = 'ContosoDC1.contosolab.local' }
+        }
+        foreach ($case in @(
+            @{ Open = @(); Srv = $true; Ready = $false; Detail = 'does not answer on LDAP \(port 389\)' },
+            @{ Open = @(389); Srv = $true; Ready = $false; Detail = 'does not answer on DNS \(port 53\)' },
+            @{ Open = @(389, 53); Srv = $false; Ready = $false; Detail = 'has no contosolab\.local domain controller record' },
+            @{ Open = @(389, 53); Srv = $true; Ready = $true; Detail = '^Detected: contosolab\.local answers on ContosoDC1 \(10\.44\.0\.10\)\.$' }
+        )) {
+            $script:OpenPorts = $case.Open; $script:HasSrv = $case.Srv; $script:Probed = @(); $script:DnsAsked = ''
+            $state = Get-ALFGuestDomainReady 'ContosoDC1' '10.44.0.10' 'contosolab.local'
+            Assert ($state.Ready -eq $case.Ready -and $state.Detail -match $case.Detail -and $script:Probed[0] -eq '10.44.0.10:389') "Domain check: $($case.Detail)"
+        }
+        Assert ($script:DnsAsked -eq '_ldap._tcp.dc._msdcs.contosolab.local|SRV|10.44.0.10|True|True') 'The domain check asks the DC itself for the domain controller locator record over TCP.'
+    }
+    #Azure CLI: az.cmd in a folder, the version from the installed-programs list (the newest entry if there are several)
+    $cliFolder = Join-Path $folder 'CLI2\wbin'
+    [void](New-Item -ItemType Directory -Path $cliFolder -Force)
+    $script:CliEntries = @([pscustomobject]@{DisplayName='Microsoft Azure CLI (64-bit)';DisplayVersion='2.94.1'}, [pscustomobject]@{DisplayName='Microsoft Azure CLI';DisplayVersion='2.67.0'}, [pscustomobject]@{DisplayName='Other';DisplayVersion='9.9'})
+    $cli = Get-ALFAzureCliInstall @('', (Join-Path $folder 'missing'), $cliFolder) @('HKLM:\Uninstall\*')
+    Assert (-not $cli.Path -and $cli.Version -eq '2.94.1' -and $cli.Registered) 'Without az.cmd the Azure CLI is listed but not found.'
+    [IO.File]::WriteAllText((Join-Path $cliFolder 'az.cmd'), '@echo off')
+    $cli = Get-ALFAzureCliInstall @((Join-Path $folder 'missing'), " $cliFolder ") @('HKLM:\Uninstall\*')
+    Assert ($cli.Path -eq (Join-Path $cliFolder 'az.cmd') -and $cli.Version -eq '2.94.1') 'az.cmd is found in any listed folder and the newest listed version is reported.'
+    $script:CliEntries = @()
+    $cli = Get-ALFAzureCliInstall @($cliFolder) @('HKLM:\Uninstall\*')
+    Assert ($cli.Path -and -not $cli.Version -and -not $cli.Registered) 'az.cmd without an installed-programs entry has no version.'
+    $cliTask = @{Id='AzureCli';Script='08adm.Admin-InstallAzureCli.ps1'}
+    #Windows Admin Center installer in Downloads: the newest WindowsAdminCenter*.exe/.msi that is big enough
+    $dlFolder = Join-Path $folder 'Downloads'
+    [void](New-Item -ItemType Directory -Path $dlFolder -Force)
+    Assert ($null -eq (Get-ALFGuestWacInstaller $dlFolder 1KB) -and $null -eq (Get-ALFGuestWacInstaller (Join-Path $folder 'missing') 1KB)) 'No installer in an empty or missing folder.'
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe.download'), [byte[]]::new(4KB))
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe'), [byte[]]::new(100))
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'Other.exe'), [byte[]]::new(4KB))
+    Assert ($null -eq (Get-ALFGuestWacInstaller $dlFolder 1KB)) 'A half-finished download, a tiny file and other programs are not the installer.'
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2511.msi'), [byte[]]::new(2KB))
+    (Get-Item (Join-Path $dlFolder 'WindowsAdminCenter2511.msi')).LastWriteTime = (Get-Date).AddDays(-30)
+    [IO.File]::WriteAllBytes((Join-Path $dlFolder 'WindowsAdminCenter2611.exe'), [byte[]]::new(2KB))
+    Assert ((Get-ALFGuestWacInstaller $dlFolder 1KB).Name -eq 'WindowsAdminCenter2611.exe') 'The newest installer is reported.'
+    foreach ($case in @(
+        @{ Cli = [pscustomobject]@{Path='C:\az.cmd';Version='2.94.1';Registered=$true}; State = 'Done'; Detail = 'Azure CLI 2.94.1 installed.' },
+        @{ Cli = [pscustomobject]@{Path='C:\az.cmd';Version='';Registered=$false}; State = 'Done'; Detail = 'Azure CLI (version not listed) installed.' },
+        @{ Cli = [pscustomobject]@{Path=$null;Version='2.94.1';Registered=$true}; State = 'Attention'; Detail = 'az.cmd was not found' },
+        @{ Cli = [pscustomobject]@{Path=$null;Version='';Registered=$false}; State = 'NotDone'; Detail = 'Not installed (optional).' }
+    )) {
+        $script:StubCli = $case.Cli
+        function Get-ALFAzureCliInstall { return $script:StubCli }
+        $check = Get-ALFGuestTaskCheck $cliTask Admin $folder
+        Assert ($check.State -eq $case.State -and $check.Detail -match [regex]::Escape($case.Detail) -and $check.RunAllowed) "Azure CLI status: $($case.State) shows '$($case.Detail)'."
+    }
     $arcTask=@{Id='Arc';Script='14.Node-ArcRegister.ps1'}
     Assert ((Get-ALFGuestTaskCheck $arcTask Node $folder).State -eq 'Done') 'Arc requires bootstrap success and a matching connected agent.'
     $script:Agent.resourceName='OldNodeName'

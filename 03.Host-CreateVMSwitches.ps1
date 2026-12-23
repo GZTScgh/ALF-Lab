@@ -1,10 +1,11 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.02   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 03.Host-CreateVMSwitches.ps1
 # Creates the lab virtual switches on the Hyper-V host
 #
 #   InternalSwitchNAT - management/compute traffic, internet access through NAT
 #   StorageSwitch     - storage traffic, node-to-node only (no host, no internet)
+#   Microsoft NDIS Capture is turned off on both ($NdisCapture below)
 #
 # RUN ON: the Hyper-V host (Azure VM), elevated PowerShell, after Hyper-V is installed
 #
@@ -29,8 +30,24 @@ $StorageSwitchName = "StorageSwitch"
 #Firewall rule name
 $FirewallRuleName = "Allow ICMPv4 from AzLocal lab"
 
+#Microsoft NDIS Capture on both lab switches. Hyper-V turns it on for every new switch; the lab doesn't need it.
+#$false = off (default). Set $true and run this script again to capture lab traffic (for example with netsh trace).
+$NdisCapture = $false
+
 ####### End of variables ######################
 
+
+#LEARN: NDIS Capture is a monitoring extension: it lets packet-capture tools see traffic crossing the virtual
+#       switch, including VM-to-VM traffic that never reaches a physical NIC. It can't change or drop packets.
+function Set-ALFSwitchCapture([string]$SwitchName, [bool]$Enabled) {
+    $extension = Get-VMSwitchExtension -VMSwitchName $SwitchName -Name 'Microsoft NDIS Capture' -ErrorAction SilentlyContinue
+    $state = if ($Enabled) { 'on' } else { 'off' }
+    if (-not $extension) { Write-Host "    $SwitchName has no Microsoft NDIS Capture extension - skipping" -ForegroundColor Yellow; return }
+    if ([bool]$extension.Enabled -eq $Enabled) { Write-Host "    $SwitchName - already $state" -ForegroundColor Yellow; return }
+    if ($Enabled) { Enable-VMSwitchExtension -VMSwitchName $SwitchName -Name 'Microsoft NDIS Capture' -ErrorAction Stop | Out-Null }
+    else { Disable-VMSwitchExtension -VMSwitchName $SwitchName -Name 'Microsoft NDIS Capture' -ErrorAction Stop | Out-Null }
+    Write-Host "    $SwitchName - turned $state" -ForegroundColor Cyan
+}
 
 #Stop if this is the template (values not filled in by the Lab Builder yet)
 if ("$GatewayIP$NATPrefix" -match '\{\{') {
@@ -96,6 +113,11 @@ if (Get-VMSwitch -Name $StorageSwitchName -ErrorAction SilentlyContinue) {
 } else {
     New-VMSwitch -Name $StorageSwitchName -SwitchType Private | Out-Null
 }
+
+
+#========== SWITCH EXTENSIONS ==========
+Write-Host "  Microsoft NDIS Capture: $(if ($NdisCapture) { 'on' } else { 'off' }) (set `$NdisCapture at the top of this script)" -ForegroundColor Cyan
+foreach ($switchName in $NATSwitchName, $StorageSwitchName) { Set-ALFSwitchCapture $switchName $NdisCapture }
 
 
 #========== VERIFY ==========

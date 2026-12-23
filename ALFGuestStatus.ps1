@@ -1,4 +1,4 @@
-# Version: ALF Lab Builder 2.2.02
+# Version: ALF Lab Builder 2.2.07
 # Read-only guest checks. Configuration scripts are inspected, never executed.
 
 $ALFExpectedClusterName = '{{ClusterName}}'
@@ -60,7 +60,7 @@ function Get-ALFGuestScriptConfig([string]$Folder, [string]$File, [string[]]$Nam
 function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
     $version = $Value.Trim()
     if ($version -and $version -notmatch '^[0-9]+(?:\.[0-9]+){3}$') {
-        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.57, or leave blank to use the delivered script default.'
+        throw 'Enter the full Azure Local version as four numeric parts (Major.YYMM.Build.Revision), for example 12.2610.1004.59, or leave blank to use the delivered script default.'
     }
     return $version
 }
@@ -70,7 +70,7 @@ function ConvertTo-ALFGuestTargetVersion([string]$Value = '') {
 #Only the newest revision of each release is listed: when Microsoft re-releases a build, Arc registration
 #rejects the older revision. Move a replaced revision to Get-ALFReplacedTargetSolutionVersions.
 function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
-    $choices = @('', '12.2611.1004.10', '12.2610.1004.57', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
+    $choices = @('', '12.2611.1004.13', '12.2610.1004.59', '12.2609.1003.7', '12.2608.1003.9', '12.2607.1003.73', '12.2606.1003.205', '12.2605.1003.1003')
     $Selected = $Selected.Trim()
     if ($Selected -and $Selected -notin $choices) { $choices += $Selected }
     return $choices
@@ -78,13 +78,17 @@ function Get-ALFTargetSolutionVersionChoices([string]$Selected = '') {
 
 #Revisions Microsoft replaced with a newer one ("Supersedes" on Microsoft Learn "Azure Local release information").
 #The Arc bootstrap rejects them: "Given TargetSolutionVersion : <version> is not valid."
+#Each one points straight at the newest revision of its release (the version the list offers).
 function Get-ALFReplacedTargetSolutionVersions {
     return @{
-        '12.2611.1004.9'   = '12.2611.1004.10'
-        '12.2610.1004.55'  = '12.2610.1004.57'
-        '12.2610.1004.54'  = '12.2610.1004.57'
-        '12.2610.1004.50'  = '12.2610.1004.57'
-        '12.2610.1004.41'  = '12.2610.1004.57'
+        '12.2611.1004.12'  = '12.2611.1004.13'
+        '12.2611.1004.10'  = '12.2611.1004.13'
+        '12.2611.1004.9'   = '12.2611.1004.13'
+        '12.2610.1004.57'  = '12.2610.1004.59'
+        '12.2610.1004.55'  = '12.2610.1004.59'
+        '12.2610.1004.54'  = '12.2610.1004.59'
+        '12.2610.1004.50'  = '12.2610.1004.59'
+        '12.2610.1004.41'  = '12.2610.1004.59'
         '12.2608.1003.8'   = '12.2608.1003.9'
         '12.2607.1003.71'  = '12.2607.1003.73'
         '12.2607.1003.69'  = '12.2607.1003.73'
@@ -114,16 +118,77 @@ function Get-ALFGuestArcTargetWarning([string]$Folder, [string]$TargetSolutionVe
     return Get-ALFTargetSolutionVersionWarning $config.TargetSolutionVersion
 }
 
+#OS build -> Azure Local solution versions that ship it, copied from Microsoft Learn "Azure Local release
+#information" (Solution version / OS build columns, 12.x only) - add each new release at the top.
+#LEARN: Before deployment a node does not store its solution version (Microsoft reads it from the ISO name).
+#       The OS build it reports is the reliable value, and one build can belong to several solution versions.
+function Get-ALFOsBuildSolutionVersions {
+    return [ordered]@{
+        '26100.34034' = @('12.2611.1004.13')
+        '26100.34029' = @('12.2611.1004.12')
+        '26100.33822' = @('12.2611.1004.9', '12.2611.1004.10', '12.2610.1004.54', '12.2610.1004.55', '12.2610.1004.57', '12.2610.1004.59')
+        '26100.33650' = @('12.2610.1004.41', '12.2610.1004.50')
+        '26100.33438' = @('12.2609.1003.7')
+        '26100.33296' = @('12.2608.1003.8', '12.2608.1003.9')
+        '26100.33158' = @('12.2607.1003.69', '12.2607.1003.71', '12.2607.1003.73')
+        '26100.32995' = @('12.2606.1003.205')
+        '26100.32860' = @('12.2605.1003.210', '12.2605.1003.1003')
+        '26100.32690' = @('12.2604.1003.209', '12.2604.1003.1002', '12.2604.1003.1005', '12.2604.1003.1006')
+        '26100.32522' = @('12.2603.1002.15', '12.2603.1002.500', '12.2603.1002.502')
+        '26100.32370' = @('12.2602.1002.7', '12.2602.1002.501')
+        '26100.32230' = @('12.2601.1002.38', '12.2601.1002.503')
+        '26100.7462'  = @('12.2512.1002.16')
+        '26100.7171'  = @('12.2511.1002.5', '12.2511.1002.502')
+        '26100.6899'  = @('12.2510.1002.94', '12.2510.1002.529', '12.2510.1002.531')
+        '26100.6584'  = @('12.2509.1001.22')
+        '26100.4946'  = @('12.2508.1001.52')
+        '26100.4652'  = @('12.2507.1001.10')
+        '26100.4349'  = @('12.2506.1001.29')
+        '26100.4061'  = @('12.2505.1001.23')
+        '26100.3775'  = @('12.2504.1001.20')
+    }
+}
+
+#What the installed OS reports (product, version and full build with the update revision)
+function Get-ALFGuestOsBuild {
+    $os = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    return [pscustomobject]@{ Product = "$($os.ProductName)"; Version = "$($os.DisplayVersion)"; Build = "$($os.CurrentBuild).$($os.UBR)" }
+}
+
+#"Current version" lines for the Arc values panel: the OS as reported, then the matching solution versions
+#(grouped by build family, newest first, e.g. 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59)
+function Get-ALFGuestCurrentVersionLines($Os) {
+    $label = 'Current version: '
+    $pad = ' ' * $label.Length
+    $lines = @("$label$(("$($Os.Product) $($Os.Version)").Trim()), OS build $($Os.Build)")
+    $versions = (Get-ALFOsBuildSolutionVersions)[$Os.Build]
+    if (-not $versions) {
+        $lines += "$pad= not in the built-in table (newer release or extra updates) - check 'Azure Local release information'"
+        return $lines
+    }
+    $families = [ordered]@{}
+    foreach ($version in @($versions | Sort-Object { [version]$_ } -Descending)) {
+        $family = $version.Substring(0, $version.LastIndexOf('.'))
+        if (-not $families.Contains($family)) { $families[$family] = @() }
+        $families[$family] += $version.Substring($version.LastIndexOf('.') + 1)
+    }
+    $groups = @(foreach ($family in $families.Keys) { "$family." + (@($families[$family] | Sort-Object { [int]$_ }) -join '/.') })
+    $lines += "$pad= $($groups -join ' or ')"
+    return $lines
+}
+
 function Get-ALFGuestArcSettingsText([string]$Folder, [string]$TargetSolutionVersionOverride = '', [bool]$TargetSolutionVersionRemoved = $false) {
     $config = Get-ALFGuestScriptConfig $Folder '14.Node-ArcRegister.ps1' @('Tenant', 'Subscription', 'RG', 'Region', 'TargetSolutionVersion')
     $override = ConvertTo-ALFGuestTargetVersion $TargetSolutionVersionOverride
     $version = if ($TargetSolutionVersionRemoved) { '(removed on this node - choose when the script runs)' } elseif ($override) { "$override (node override)" } elseif ($config.TargetSolutionVersion) { $config.TargetSolutionVersion } else { '(Choose when the script runs)' }
+    $current = try { Get-ALFGuestCurrentVersionLines (Get-ALFGuestOsBuild) } catch { @("Current version: unavailable ($($_.Exception.Message))") }
     $lines = @(
         "Machine:         $env:COMPUTERNAME"
         "Tenant ID:       $($config.Tenant)"
         "Subscription ID: $($config.Subscription)"
         "Resource group:  $($config.RG)"
         "Region:          $($config.Region)"
+    ) + $current + @(
         "Target version:  $version"
     )
     $warning = if ($TargetSolutionVersionRemoved) { '' } else { Get-ALFTargetSolutionVersionWarning $(if ($override) { $override } else { $config.TargetSolutionVersion }) }
@@ -143,6 +208,72 @@ function Get-ALFGuestTimeStatus {
     finally { $global:LASTEXITCODE = $previousExit }
 }
 
+#The signed-in user's Downloads folder (it can be moved, so read it from the user's shell folders first).
+function Get-ALFDownloadsFolder {
+    try {
+        $path = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction Stop).'{374DE290-123F-4565-9164-39C4925E467B}'
+        if ($path) { return [Environment]::ExpandEnvironmentVariables("$path") }
+    }
+    catch { }
+    return Join-Path $env:USERPROFILE 'Downloads'
+}
+
+#The newest Windows Admin Center installer in a folder (Admin console step 4). Anything smaller than MinBytes
+#is a web page saved by mistake, not the installer.
+function Get-ALFGuestWacInstaller([string]$Folder, [int64]$MinBytes = 50MB) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return $null }
+    return Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'WindowsAdminCenter*' -and $_.Extension -in '.exe', '.msi' -and $_.Length -ge $MinBytes } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+
+#True if a TCP port answers within the timeout. Used for quick reachability checks that must not hold up the console.
+function Test-ALFGuestTcpPort([string]$Address, [int]$Port, [int]$TimeoutMs = 300) {
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $connect = $client.ConnectAsync($Address, $Port)
+        return [bool]($connect.Wait($TimeoutMs) -and $client.Connected)
+    }
+    catch { return $false }
+    finally { $client.Dispose() }
+}
+
+#Is the lab domain ready on the domain controller? Asks the DC directly (its planned IP), so it works before this
+#guest's DNS points to it: LDAP (389) and DNS (53) answer, and the DC's DNS returns the domain's DC locator record.
+function Get-ALFGuestDomainReady([string]$DCName, [string]$DCIP, [string]$Domain, [int]$TimeoutMs = 300) {
+    if (-not (Test-ALFGuestTcpPort $DCIP 389 $TimeoutMs)) { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: $DCName ($DCIP) does not answer on LDAP (port 389)." } }
+    if (-not (Test-ALFGuestTcpPort $DCIP 53 $TimeoutMs)) { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: $DCName ($DCIP) does not answer on DNS (port 53)." } }
+    try {
+        $records = @(Resolve-DnsName -Name "_ldap._tcp.dc._msdcs.$Domain" -Type SRV -Server $DCIP -TcpOnly -DnsOnly -QuickTimeout -ErrorAction Stop)
+        if (-not @($records | Where-Object { "$($_.Type)" -eq 'SRV' }).Count) { throw 'no domain controller record' }
+    }
+    catch { return [pscustomobject]@{ Ready = $false; Detail = "Not detected yet: DNS on $DCName ($DCIP) has no $Domain domain controller record." } }
+    return [pscustomobject]@{ Ready = $true; Detail = "Detected: $Domain answers on $DCName ($DCIP)." }
+}
+
+#Azure CLI on the admin station, read without starting az (that takes several seconds, and the console checks every 10).
+#az.cmd: the 64-bit MSI folder (winget installs the 64-bit MSI), the older 32-bit folder or the machine PATH.
+#Version: the Windows installed-programs entry whose name starts with "Microsoft Azure CLI".
+function Get-ALFAzureCliInstall([string[]]$Folders = $null, [string[]]$UninstallKeys = $null) {
+    if ($null -eq $Folders) {
+        $Folders = @(
+            @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Microsoft SDKs\Azure\CLI2\wbin' }) +
+            @("$([Environment]::GetEnvironmentVariable('Path', 'Machine'))" -split ';')
+        )
+    }
+    if ($null -eq $UninstallKeys) {
+        $UninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    }
+    $azPath = $null
+    foreach ($folder in @($Folders | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) {
+        $candidate = Join-Path $folder 'az.cmd'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) { $azPath = $candidate; break }
+    }
+    $entries = @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue | Where-Object { "$($_.DisplayName)" -like 'Microsoft Azure CLI*' })
+    $latest = $entries | Sort-Object { $v = $null; if ([version]::TryParse("$($_.DisplayVersion)", [ref]$v)) { $v } else { [version]'0.0' } } -Descending | Select-Object -First 1
+    return [pscustomobject]@{ Path = $azPath; Version = $(if ($latest) { "$($latest.DisplayVersion)" } else { '' }); Registered = $entries.Count -gt 0 }
+}
+
 function Test-ALFGuestSameSet($Actual, $Expected) {
     $a = @($Actual | ForEach-Object { "$_" } | Sort-Object -Unique)
     $b = @($Expected | ForEach-Object { "$_" } | Sort-Object -Unique)
@@ -150,13 +281,16 @@ function Test-ALFGuestSameSet($Actual, $Expected) {
 }
 
 function Get-ALFGuestNetworkCheck($Config) {
-    $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
-    if ($computer.Name -ine $Config.Name) {
-        $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
-        if ($pending.ComputerName -ieq $Config.Name) {
-            return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change.' $false $true
+    #No Name: check the network only (the admin station sets its name in a later step)
+    if ($Config.Name) {
+        $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        if ($computer.Name -ine $Config.Name) {
+            $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
+            if ($pending.ComputerName -ieq $Config.Name) {
+                return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change.' $false $true
+            }
+            return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
         }
-        return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
     }
     $adapter = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Name -eq $Config.Alias)
     if ($adapter.Count -ne 1) { return New-ALFGuestCheck 'NotDone' "Adapter $($Config.Alias) is not configured." }
@@ -179,7 +313,7 @@ function Get-ALFGuestNetworkCheck($Config) {
             return New-ALFGuestCheck 'NotDone' 'DNS client does not point to the lab DC.'
         }
     }
-    return New-ALFGuestCheck 'Done' "$($Config.Name) | $($Config.IP)/$($Config.Prefix)"
+    return New-ALFGuestCheck 'Done' "$(if ($Config.Name) { "$($Config.Name) | " })$($Config.IP)/$($Config.Prefix)"
 }
 
 function Get-ALFGuestForestCheck([string]$Folder) {
@@ -269,23 +403,46 @@ function Get-ALFGuestTaskCheck($Task, [string]$Role, [string]$Folder) {
                 if (-not $modules) { return New-ALFGuestCheck 'NotDone' 'AD preparation module is not installed.' }
                 return New-ALFGuestCheck 'Done' 'AD preparation module installed. OU/account creation remains optional.'
             }
-            'Admin/Configure' {
-                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('NewName', 'IPAddress', 'Prefix', 'Gateway', 'DNSServer', 'NicName', 'DomainName', 'Tools')
-                $network = Get-ALFGuestNetworkCheck @{ Name=$c.NewName; IP=$c.IPAddress; Prefix=$c.Prefix; Gateway=$c.Gateway; Alias=$c.NicName; DNS=$c.DNSServer }
-                if ($network.State -ne 'Done') { return $network }
-                $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+            'Admin/Tools' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('Tools')
                 $features = @(Get-WindowsFeature -Name $c.Tools -ErrorAction Stop)
                 if (@($features | Where-Object { "$($_.InstallState)" -eq 'InstallPending' }).Count) {
                     return New-ALFGuestCheck 'Attention' 'Restart required to finish management tools.' $false $true
                 }
-                if (-not $computer.PartOfDomain -or $computer.Domain -ine $c.DomainName -or
-                    $features.Count -ne $c.Tools.Count -or @($features | Where-Object { -not $_.Installed }).Count) {
-                    return New-ALFGuestCheck 'NotDone' 'Domain membership or management tools are incomplete.'
+                if ($features.Count -ne $c.Tools.Count -or @($features | Where-Object { -not $_.Installed }).Count) {
+                    return New-ALFGuestCheck 'NotDone' 'Management tools are not all installed.'
                 }
+                return New-ALFGuestCheck 'Done' 'Management tools installed.'
+            }
+            'Admin/Network' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('IPAddress', 'Prefix', 'Gateway', 'DNSServer', 'NicName')
+                return Get-ALFGuestNetworkCheck @{ IP=$c.IPAddress; Prefix=$c.Prefix; Gateway=$c.Gateway; Alias=$c.NicName; DNS=$c.DNSServer }
+            }
+            'Admin/Identity' {
+                $c = Get-ALFGuestScriptConfig $Folder $Task.Script @('NewName', 'DomainName')
+                $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+                $pending = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction Stop
+                $joined = $computer.PartOfDomain -and $computer.Domain -ieq $c.DomainName
+                if ($computer.Name -ine $c.NewName) {
+                    if ($pending.ComputerName -ieq $c.NewName) {
+                        return New-ALFGuestCheck 'Attention' 'Restart required to finish the computer name change and domain join.' $false $true
+                    }
+                    return New-ALFGuestCheck 'NotDone' 'Computer name is not configured yet.'
+                }
+                if (-not $joined) { return New-ALFGuestCheck 'NotDone' "Not joined to $($c.DomainName) yet." }
                 if (-not (Test-ComputerSecureChannel -ErrorAction Stop)) {
                     return New-ALFGuestCheck 'Attention' 'Domain connection is not ready; restart or check DC connectivity.'
                 }
-                return New-ALFGuestCheck 'Done' 'Name, networking, domain join and management tools detected.'
+                return New-ALFGuestCheck 'Done' "$($c.NewName) joined to $($c.DomainName)."
+            }
+            'Admin/AzureCli' {
+                $cli = Get-ALFAzureCliInstall
+                if ($cli.Path) {
+                    $name = if ($cli.Version) { "Azure CLI $($cli.Version)" } else { 'Azure CLI (version not listed)' }
+                    return New-ALFGuestCheck 'Done' "$name installed."
+                }
+                if ($cli.Registered) { return New-ALFGuestCheck 'Attention' "Azure CLI $($cli.Version) is listed as installed, but az.cmd was not found. Run installs it again." }
+                return New-ALFGuestCheck 'NotDone' 'Not installed (optional).'
             }
             'Node/Configure' {
                 $clusterPresent = Test-Path 'HKLM:\Cluster' -ErrorAction Stop
@@ -364,7 +521,7 @@ function Resolve-ALFGuestTaskState($Check, $Record, [bool]$Running, $Receipt, [s
 }
 
 function ConvertTo-ALFGuestRecords($Saved, [string]$Role, [string]$Version, [string[]]$Ids) {
-    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01')
+    $compatible = @($Version, '2.0.7', '2.0.8', '2.0.9', '2.0.10', '2.0.11', '2.0.12', '2.0.13', '2.0.14', '2.0.15', '2.0.16', '2.0.17', '2.0.18', '2.0.19', '2.0.20', '2.0.21', '2.0.22', '2.0.23', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '2.1.5', '2.1.6', '2.1.7', '2.1.8', '2.1.9', '2.2.0', '2.1.11', '2.1.12', '2.1.13', '2.2.00', '2.2.01', '2.2.02', '2.2.03', '2.2.04', '2.2.05', '2.2.06')
     if ($Saved.Role -ne $Role -or $Saved.Version -notin $compatible -or
         ($Saved.SchemaVersion -and $Saved.SchemaVersion -notin 1, 2) -or -not $Saved.Steps) {
         throw 'State belongs to another role/release, or has an unsupported schema.'

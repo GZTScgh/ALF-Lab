@@ -36,9 +36,9 @@ foreach ($name in 'why','learn','check','confirm') { Assert (-not $row.FindName(
 Set-GuestCardState $card (New-ALFGuestCheck 'NotDone' '')
 Assert ([string]::IsNullOrEmpty($card.statusDetail.Text)) 'Clearing a script problem removes its stale detail.'
 $card.num.Text = '2'
-$card.title.Text = 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)'
-$card.desc.Text = "$([char]0x2022) Set networking`n$([char]0x2022) Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)`n$([char]0x2022) Change the name, join the domain - Restart."
-$card.script.Text = '08adm.Admin-Configure.ps1'
+$card.title.Text = 'Configure Admin Station identity'
+$card.desc.Text = "$([char]0x2022) Change the computer name`n$([char]0x2022) Join the domain: contosolab.local`n$([char]0x2022) Restart"
+$card.script.Text = '08adm.Admin-Configure.ps1 -Part Identity'
 $card.status.Text = 'Needs attention'
 $card.statusDetail.Text = 'Restart required to finish the computer name change.'
 $row.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
@@ -55,22 +55,36 @@ foreach ($width in 960, 1236) {
 }
 $tasksFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-GuestTasks' }, $true)[0]
 . ([scriptblock]::Create($tasksFn.Extent.Text))
-foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=1}, @{Role='Node'; Count=2})) {
+foreach ($case in @(@{Role='DC'; Count=4}, @{Role='Admin'; Count=4}, @{Role='Node'; Count=2})) {
     $tasks = @(Get-GuestTasks $case.Role)
     Assert ($tasks.Count -eq $case.Count -and -not @($tasks | Where-Object { -not $_.Script }).Count) 'Keep only runnable setup cards in each role.'
 }
 Assert ((Get-GuestTasks Node | Where-Object Id -eq 'Configure').Destructive) 'Retain the dedicated destructive node cleanup warning.'
-$nameAssigns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$DCName', '$AdminStationName' })
-Assert (($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$AdminStationName' }).Right.Extent.Text -eq "'{{AdminStationName}}'" -and ($nameAssigns | Where-Object { $_.Left.Extent.Text -eq '$DCName' }).Right.Extent.Text -eq "'ContosoDC1'") 'The console takes the admin station name from rollout and uses the lab DC name.'
-$DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'
-$adminCard = Get-GuestTasks Admin | Select-Object -First 1
-Assert ($adminCard.Title -ceq 'Configure this admin station - ContosoADM1 - (wait until the domain on ContosoDC1 has been created)' -and ($adminCard.Text -split "`n").Count -eq 3 -and $adminCard.Text -match 'Hyper-V, Failover Cluster, AD, DNS, Group Policy' -and $adminCard.Text -match 'join the domain - Restart\.$') 'The admin card names both VMs and lists its three parts as bullets.'
-Remove-Variable DCName, AdminStationName
+$nodeConfigure = Get-GuestTasks Node | Where-Object Id -eq 'Configure'
+Assert ($nodeConfigure.Title -ceq 'Configure this node' -and $nodeConfigure.Text -ceq "$([char]0x2022) Apply network settings`n$([char]0x2022) Create the 2nd local administrator account / set the password`n$([char]0x2022) Confirm data disks are initialized and ready for S2D pool. Caution!") 'Node step 1 shows its three bullets.'
+$nameAssigns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$DCName', '$AdminStationName', '$DomainName' })
+$nameValues = @{}; foreach ($assign in $nameAssigns) { $nameValues[$assign.Left.Extent.Text] = $assign.Right.Extent.Text }
+Assert ($nameValues['$DomainName'] -eq "'{{DomainFqdn}}'" -and $nameValues['$AdminStationName'] -eq "'{{AdminStationName}}'" -and $nameValues['$DCName'] -eq "'ContosoDC1'") 'The console takes the admin station name and domain from rollout and uses the lab DC name.'
+$DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'; $DomainName = 'contosolab.local'
+$adminTasks = @(Get-GuestTasks Admin)
+$b = [char]0x2022
+Assert ((($adminTasks | ForEach-Object Id) -join ',') -eq 'Tools,Network,Identity,AzureCli' -and (($adminTasks[0..2] | ForEach-Object Part) -join ',') -eq 'Tools,Network,Identity' -and @($adminTasks[0..2] | Where-Object Script -ne '08adm.Admin-Configure.ps1').Count -eq 0) 'The admin station has three setup steps, each one part of 08adm, then the Azure CLI step.'
+Assert ($adminTasks[0].Title -ceq 'Configure Admin Station tools' -and $adminTasks[0].Text -ceq "$b Install management tools (Hyper-V, Failover Cluster, AD, DNS, Group Policy)" -and -not $adminTasks[0].NoteAfter) 'Step 1 installs the tools.'
+Assert ($adminTasks[1].Title -ceq 'Configure Admin Station networking' -and $adminTasks[1].Text -ceq "$b Set static IP address, gateway, DNS" -and $adminTasks[1].NoteAfter -ceq 'Wait until ContosoDC1 has been configured with AD and DNS before continuing.' -and $adminTasks[1].NoteCheck -eq 'Domain') 'Step 2 sets the networking, then the domain note follows.'
+Assert ($adminTasks[2].Title -ceq 'Configure Admin Station identity - ContosoADM1' -and $adminTasks[2].Text -ceq "$b Change the computer name`n$b Join the domain: contosolab.local`n$b Restart" -and ($adminTasks[2].Needs -join ',') -eq 'Network') 'Step 3 names the admin station, renames it, joins the planned domain and restarts.'
+$cliTask = $adminTasks[3]
+Assert ($cliTask.Title -ceq 'Azure CLI' -and $cliTask.Text -ceq 'Azure CLI can optionally be used on an Admin station for issuing commands to Azure portal.' -and $cliTask.Script -eq '08adm.Admin-InstallAzureCli.ps1' -and -not $cliTask.Part -and $cliTask.Optional -and $cliTask.CardBefore -eq 'Wac' -and ($cliTask.Needs -join ',') -eq 'Network' -and @($adminTasks[0..2] | Where-Object Optional).Count -eq 0) 'Azure CLI is an optional run step with its own script, shown after the Windows Admin Center card.'
+Remove-Variable DCName, AdminStationName, DomainName
+$startStepText = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
+Assert ($startStepText.Contains('if ($Role -eq ''Admin'' -and $task.Part) { $argList += " -Part $($task.Part)" }') -and $ast.Extent.Text.Contains('$card.script.Text = if ($task.Part) { "$($task.Script) -Part $($task.Part)" } else { $task.Script }')) 'Run passes each admin step''s part to the runner, and the card shows it.'
+$refreshText = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Refresh-GuestStatus' }, $true)[0].Extent.Text
+Assert ($refreshText.Contains("if (`$check.State -eq 'Done' -and -not `$task.Optional) { `$done++ }") -and $refreshText.Contains('$(@($Tasks | Where-Object { -not $_.Optional }).Count) steps done')) 'The header counts only the required setup steps; the optional Azure CLI step does not change it.'
 $dialogFn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-GuestDestructiveDialog' }, $true)[0]
 . ([scriptblock]::Create($dialogFn.Extent.Text))
 $dialog = New-GuestDestructiveDialog 'AzL2104Node1'
 $cancel = $dialog.FindName('btnCancel'); $erase = $dialog.FindName('btnErase')
 Assert ($dialog.FindName('txtTarget').Text -match 'THIS node: AzL2104Node1$') 'The red warning names the node whose disks will be erased.'
+Assert ($dialog.FindName('txtHeading').Text -ceq 'DESTRUCTIVE DISK OPERATIONS!') 'The red warning heading reads DESTRUCTIVE DISK OPERATIONS!'
 Assert ($cancel.IsDefault -and $cancel.IsCancel -and -not $erase.IsDefault -and -not $erase.IsCancel) 'Enter and Esc choose Cancel; only an explicit Erase click continues.'
 Assert ($erase.Background.Color.R -ge 0xC0 -and $erase.Background.Color.G -lt 0x40 -and $erase.Foreground.Color -eq [Windows.Media.Colors]::White) 'The erase button is red with white text.'
 $flash = $dialog.FindName('banner').Background
@@ -147,7 +161,14 @@ Assert ($configureText.IndexOf('Remove-StoragePool') -gt $configureText.IndexOf(
     $mock.Cluster = $false
     function Get-Disk { throw 'Storage service unavailable' }
     Assert-Throws { Confirm-ALFDiskErase $true 'AzLNode1' } 'If the disks cannot be listed, script 12 stops before changing anything.'
+    . ([scriptblock]::Create($configureAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ALFRenameAction' }, $true)[0].Extent.Text))
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'AZL2206NODE1' 'AZL2206NODE1') -eq 'Done') 'Rerunning script 12 on a node that already has its name skips the rename (names compare without case).'
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'WIN-ABC123' 'AzL2206Node1') -eq 'Pending') 'A rename waiting for a restart is not repeated.'
+    Assert ((Get-ALFRenameAction 'AzL2206Node1' 'WIN-ABC123' 'WIN-ABC123') -eq 'Rename') 'A node with another name is renamed.'
 }
+$renameAt = $configureText.IndexOf('Rename-Computer -NewName')
+Assert ($renameAt -gt $configureText.IndexOf('$RenameAction = Get-ALFRenameAction') -and $configureText.LastIndexOf('default {', $renameAt) -gt $configureText.IndexOf("'Done' {")) 'Script 12 calls Rename-Computer only in the Rename branch.'
+Assert ($configureText.Contains("if (`$RenameAction -ne 'Done') { `$joinParams.Options = `"JoinWithNewName`" }") -and $configureText.Contains('if ($RestartReasons.Count)')) 'The domain join uses the new name only when a rename is waiting, and the restart message follows what changed.'
 $source = $ast.Extent.Text
 Assert ($source -notmatch 'ConfirmedAt|Check and confirm|Confirm-GuestStep') 'No manual confirmation is used as completion proof.'
 Assert ($source -match 'ProcessStarted' -and $source -match 'StartTime.ToUniversalTime') 'Restore running steps only with both PID and start-time identity.'
@@ -164,7 +185,7 @@ Assert ($ui.txtArcValues.IsReadOnly -and $ui.txtTimeStatus.IsReadOnly) 'Arc valu
 $targetBox = $details.FindName('txtTargetVersion')
 Assert ($targetBox.Parent.Children[0].Text -match '^Target version \(next Arc run\)') 'Name the node override as the target version for the next Arc run.'
 foreach ($help in $ui.txtTargetVersionHelp.Text, $targetBox.ToolTip.Text) {
-    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.57\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
+    Assert ($help -match '12\.YYMM|Major\.YYMM' -and $help -match '\b12\.2610\.1004\.59\b' -and $help -match 'Azure Local release information') 'Show the version naming convention with a real example and where to copy a newer release.'
     Assert ($help -notmatch '\b12\.260[0-4]\.' -and $help -notmatch '\b12\.2610\.1004\.5[05]\b' -and $help -match 'list') 'Point to the version list instead of out-of-support or replaced examples.'
     Assert ($help -match 'reject') 'Explain that Arc rejects replaced revisions.'
 }
@@ -197,13 +218,13 @@ Assert ($ui.txtArcValues.Foreground.Color -eq $Colors.NotDone.Color) 'Arc values
 $startStep = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-GuestStep' }, $true)[0].Extent.Text
 Assert ($startStep.Contains('Get-ALFGuestArcTargetWarning $Here $script:NodeTargetVersion') -and $startStep.Contains('Arc was not started')) 'Arc Run asks before using a replaced target version and logs when it is not started.'
 Assert ($startStep.Contains('$script:NodeTargetVersionRemoved) { $argList += '' -NoTargetSolutionVersion''')) 'A removed node target runs Arc with no target version.'
-$ui.txtArcValues.Text = "Machine:         NodeFixture`r`nTenant ID:       11111111-1111-1111-1111-111111111111`r`nSubscription ID: 22222222-2222-2222-2222-222222222222`r`nResource group:  LabFixtureRG`r`nRegion:          southcentralus`r`nTarget version:  (Choose when the script runs)"
+$ui.txtArcValues.Text = "Machine:         NodeFixture`r`nTenant ID:       11111111-1111-1111-1111-111111111111`r`nSubscription ID: 22222222-2222-2222-2222-222222222222`r`nResource group:  LabFixtureRG`r`nRegion:          southcentralus`r`nCurrent version: Azure Stack HCI 24H2, OS build 26100.33822`r`n                 = 12.2611.1004.9/.10 or 12.2610.1004.54/.55/.57/.59`r`nTarget version:  (Choose when the script runs)"
 $ui.txtTimeStatus.Text = "Leap Indicator: 0(no warning)`r`nStratum: 3`r`nPrecision: -23`r`nRoot Delay: 0.001s`r`nRoot Dispersion: 0.002s`r`nReferenceId: 0x0A2C000A`r`nLast Successful Sync Time: 11/21/2026 9:00:00 PM`r`nSource: DCFixture`r`nPoll Interval: 10 (1024s)"
 foreach ($width in 960, 1236) {
     $details.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
     $details.Arrange([Windows.Rect]::new(0, 0, $width, $details.DesiredSize.Height))
     $details.UpdateLayout()
-    Assert ($details.DesiredSize.Height -le 250) 'Side-by-side registration and time details fit the space below compact Node cards.'
+    Assert ($details.DesiredSize.Height -le 300) 'Side-by-side registration and time details (with the two Current version lines) fit the space below compact Node cards.'
     foreach ($box in $ui.Values) {
         $bounds = $box.TransformToAncestor($details).TransformBounds([Windows.Rect]::new($box.RenderSize))
         Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'Copyable values and time output remain inside the available width.'
@@ -225,7 +246,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.02'
+$Role = 'Node'; $ALFVersion = '2.2.07'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -249,13 +270,13 @@ try {
     function Resolve-GuestReplacedTargetVersion { param($Version) $script:ResolvedVersion = $Version; return Get-ALFTargetSolutionVersionReplacement $Version }
     $ui.txtTargetVersion.Text = ' 12.2610.1004.55 '
     Apply-GuestTargetVersion
-    Assert ($script:ResolvedVersion -eq '12.2610.1004.55' -and (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '12.2610.1004.57' -and $ui.txtTargetVersion.Text -eq '12.2610.1004.57') 'Accepting the offer for a replaced version saves and shows the newer revision.'
+    Assert ($script:ResolvedVersion -eq '12.2610.1004.55' -and (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '12.2610.1004.59' -and $ui.txtTargetVersion.Text -eq '12.2610.1004.59') 'Accepting the offer for a replaced version saves and shows the newer revision.'
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-GuestReplacedTargetVersion' }, $true)[0]
     . ([scriptblock]::Create($definition.Extent.Text))
     $ui.txtTargetVersion.Text = ''
     Apply-GuestTargetVersion
     Assert ((Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json).TargetSolutionVersionOverride -eq '') 'Applying blank removes the pin and preserves the delivered script default.'
-    $ui.txtTargetVersion.Text = '12.2611.1004.10'
+    $ui.txtTargetVersion.Text = '12.2611.1004.13'
     Apply-GuestTargetVersion
     Update-GuestTargetVersionEditor
     Assert ($ui.btnRemoveTargetVersion.IsEnabled) 'Remove is offered while no step is running.'
@@ -295,6 +316,7 @@ $runBlock = $runner.FindAll({ param($n) $n -is [Management.Automation.Language.T
 $ResultPath = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetReceipt-' + [guid]::NewGuid().ToString('N') + '.json')
 function 14.Node-ArcRegister.ps1 { param($TargetSolutionVersionOverride='ScriptDefault',[switch]$NoTargetSolutionVersion) $script:ReceivedTarget=$TargetSolutionVersionOverride; $script:ReceivedNoTarget=[bool]$NoTargetSolutionVersion }
 function 12.Node-Configure.ps1 { param([switch]$DiskEraseConfirmed) $script:ConfigureCalls++; $script:ReceivedErase=[bool]$DiskEraseConfirmed }
+function 08adm.Admin-Configure.ps1 { param([string]$Part = 'All') $script:ReceivedPart = $Part }
 try {
     $NoTargetSolutionVersion = $false; $DiskEraseConfirmed = $false
     $ScriptPath = '14.Node-ArcRegister.ps1'; $TargetSolutionVersionOverride = '12.2602.1002.10'; $exitCode=0
@@ -325,53 +347,175 @@ try {
     $ScriptPath = '14.Node-ArcRegister.ps1'; $DiskEraseConfirmed = $true; $script:ReceivedTarget=$null; $exitCode = 0
     . ([scriptblock]::Create($runBlock.Extent.Text))
     Assert ($exitCode -eq 1 -and $null -eq $script:ReceivedTarget) 'Disk-erase confirmation cannot reach any other guest step.'
+    $DiskEraseConfirmed = $false
+    foreach ($partName in 'Tools', 'Network', 'Identity') {
+        $ScriptPath = '08adm.Admin-Configure.ps1'; $Part = $partName; $script:ReceivedPart = $null; $exitCode = 0
+        . ([scriptblock]::Create($runBlock.Extent.Text))
+        Assert ($script:ReceivedPart -eq $partName -and $exitCode -eq 0) "The admin $partName step reaches 08adm as -Part $partName."
+    }
+    $Part = ''; $script:ReceivedPart = $null
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ReceivedPart -eq 'All' -and $exitCode -eq 0) 'Without a part, 08adm runs all three parts.'
+    $ScriptPath = '12.Node-Configure.ps1'; $Part = 'Network'; $script:ConfigureCalls = 0; $exitCode = 0
+    . ([scriptblock]::Create($runBlock.Extent.Text))
+    Assert ($script:ConfigureCalls -eq 0 -and $exitCode -eq 1) 'A part cannot reach any other guest step.'
+    $Part = ''
 }
 finally {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath $ResultPath -Force
-    foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
+    foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1','08adm.Admin-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
 }
 
-foreach ($name in 'AdminToolsXaml','AdminDeployXaml','AdminLinks','AzureCliWinget') {
+foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminLinks') {
     $assign = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
     Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
 }
 Assert ($AdminLinks.WacDownload -eq 'https://aka.ms/DownloadWAC' -and $AdminLinks.WacWhatsNew -match '^https://techcommunity\.microsoft\.com/blog/windows-admin-center-blog/.+/4573651$') 'Admin links open the WAC download and the WAC 2611 virtualization mode announcement.'
-Assert ($AzureCliWinget -match '^winget install -e --id Microsoft\.AzureCLI ' -and $AzureCliWinget -match '--accept-source-agreements' -and $AzureCliWinget -match '--accept-package-agreements') 'Azure CLI installs by exact winget id without interactive agreement prompts.'
-$adminIf = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$Role -eq 'Admin'" }, $true))
-Assert ($adminIf.Count -eq 1 -and $adminIf[0].Clauses[0].Item2.Extent.Text.Contains('$ui.panelTasks.Children.Add($adminTools)') -and ([regex]::Matches($source, [regex]::Escape('Parse($AdminToolsXaml)'))).Count -eq 1 -and @(Get-GuestTasks Admin).Count -eq 1) 'Only the Admin console adds the optional WAC/Azure CLI panel, without adding a setup step.'
-$adminBody = $adminIf[0].Clauses[0].Item2.Extent.Text
-Assert ($adminBody.Contains('$ui.panelTasks.Children.Add($adminDeploy)') -and $adminBody.Contains('Start-GuestDeploymentTroubleshooter') -and $adminBody.IndexOf('Children.Add($adminTools)') -lt $adminBody.IndexOf('Children.Add($adminDeploy)') -and ([regex]::Matches($source, [regex]::Escape('Parse($AdminDeployXaml)'))).Count -eq 1) 'Only the Admin console adds the deployment troubleshooter card, below the WAC/Azure CLI panel.'
-$adminDeploy = [Windows.Markup.XamlReader]::Parse($AdminDeployXaml)
-$deployButton = $adminDeploy.FindName('btnDeployTroubleshooter')
-Assert ($deployButton -and $deployButton.Content -eq 'Open deployment troubleshooter' -and "$($deployButton.ToolTip)" -match 'remoting') 'The Admin deployment card has one button that opens the remote deployment troubleshooter.'
-$adminDeploy.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
-$adminDeploy.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
-foreach ($width in 960, 1236) {
-    $adminDeploy.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
-    $adminDeploy.Arrange([Windows.Rect]::new(0, 0, $width, $adminDeploy.DesiredSize.Height))
-    $adminDeploy.UpdateLayout()
-    Assert ($adminDeploy.DesiredSize.Height -le 260) 'The deployment troubleshooter card stays compact below the Admin tools panel.'
-    $bounds = $deployButton.TransformToAncestor($adminDeploy).TransformBounds([Windows.Rect]::new($deployButton.RenderSize))
-    Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'The deployment troubleshooter button stays inside the available width.'
+#Build the Admin console's cards with the console's own code and check what lands on the panel
+$buildStart = $source.IndexOf('function Add-GuestInfoCard')
+$buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
+& {
+    $Role = 'Admin'; $Here = 'C:\ISO'; $RowXaml = $rowText
+    $DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'; $DomainName = 'contosolab.local'
+    $Tasks = @(Get-GuestTasks Admin)
+    $script:Cards = @{}
+    $ui = @{ panelTasks = [Windows.Controls.StackPanel]::new() }
+    . ([scriptblock]::Create($source.Substring($buildStart, $buildEnd - $buildStart)))
+    $script:AdminPanelItems = @($ui.panelTasks.Children | ForEach-Object {
+        $num = $_.FindName('num'); $title = $_.FindName('title'); $text = $_.FindName('text')
+        $heading = if ($title) { $title.Text } elseif ($text) { 'NOTE' } else { @($_.Child.Children[1].Children)[0].Text }
+        "$(if ($num) { $num.Text + ' ' })$heading"
+    })
+    $script:AdminRunCards = @($script:Cards.Keys | Sort-Object)
+    $script:AdminCliRow = $script:Cards['AzureCli']
+    $script:AdminDomainNote = $script:DomainNote
+    $script:AdminNoteIndex = $ui.panelTasks.Children.IndexOf($script:DomainNote)
 }
-$adminTools = [Windows.Markup.XamlReader]::Parse($AdminToolsXaml)
-$adminUi = @{}
-foreach ($name in 'btnWacWhatsNew','btnWacDownload','btnAzureCli','txtAdminLinks') { $adminUi[$name] = $adminTools.FindName($name) }
-Assert ($adminUi.btnWacWhatsNew.Content -match '2611' -and $adminUi.btnWacDownload.Content -eq 'Download Windows Admin Center' -and $adminUi.btnAzureCli.Content -match 'Azure CLI \(winget\)' -and $adminUi.txtAdminLinks.IsReadOnly) 'Admin panel offers both WAC links, the Azure CLI install and read-only copyable link text.'
-$adminUi.txtAdminLinks.Text = "WAC 2611 what's new: $($AdminLinks.WacWhatsNew)`r`nWAC download:         $($AdminLinks.WacDownload)`r`nAzure CLI:            $AzureCliWinget"
-$adminTools.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
-$adminTools.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
-foreach ($width in 960, 1236) {
-    $adminTools.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
-    $adminTools.Arrange([Windows.Rect]::new(0, 0, $width, $adminTools.DesiredSize.Height))
-    $adminTools.UpdateLayout()
-    Assert ($adminTools.DesiredSize.Height -le 260) 'The Admin tools panel fits below the single Admin card.'
-    foreach ($control in $adminUi.Values) {
-        $bounds = $control.TransformToAncestor($adminTools).TransformBounds([Windows.Rect]::new($control.RenderSize))
-        Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'Admin tool buttons and link text stay inside the available width.'
+Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6.'
+#The domain note: yellow until the domain is detected, then grey; it only changes colour and text, never a step's Run button
+foreach ($name in 'Set-GuestDomainNote', 'Update-GuestDomainNote') {
+    . ([scriptblock]::Create($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text))
+}
+& {
+    $Brush = New-Object Windows.Media.BrushConverter
+    $Here = 'C:\ISO'; $DCName = 'ContosoDC1'
+    $script:DomainNote = $script:AdminDomainNote
+    function Get-ALFGuestScriptConfig { param($Folder, $File, $Names) if ($script:ConfigFails) { throw 'Setting missing' }; $script:ConfigFile = $File; @{ DNSServer = '10.44.0.10'; DomainName = 'contosolab.local' } }
+    function Get-ALFGuestDomainReady { param($DCName, $DCIP, $Domain) $script:DomainAsked = "$DCName|$DCIP|$Domain"; [pscustomobject]@{ Ready = $script:DomainReady; Detail = "detail $script:DomainReady" } }
+    $note = $script:DomainNote
+    $color = { param($brush) $brush.Color.ToString() }
+    Assert ((& $color $note.Background) -eq '#FFFFF6D5' -and $note.FindName('text').Text -ceq 'Wait until ContosoDC1 has been configured with AD and DNS before continuing.') 'The domain note starts yellow with its text.'
+    $script:ConfigFails = $false; $script:DomainReady = $true
+    Update-GuestDomainNote
+    Assert ((& $color $note.Background) -eq '#FFEDEBE9' -and (& $color $note.BorderBrush) -eq '#FFC8C6C4' -and $note.FindName('detail').Text -eq 'detail True' -and $script:DomainAsked -eq 'ContosoDC1|10.44.0.10|contosolab.local' -and $script:ConfigFile -eq '08adm.Admin-Configure.ps1') 'A detected domain turns the note grey, using the DC IP and domain from 08adm.'
+    $script:DomainReady = $false
+    Update-GuestDomainNote
+    Assert ((& $color $note.Background) -eq '#FFFFF6D5' -and (& $color $note.FindName('text').Foreground) -eq '#FF5C4100' -and $note.FindName('detail').Text -eq 'detail False') 'When the domain is not found the note is yellow again.'
+    $script:ConfigFails = $true
+    Update-GuestDomainNote
+    Assert ((& $color $note.Background) -eq '#FFFFF6D5' -and $note.FindName('detail').Text -match '^Cannot check the domain yet: Setting missing') 'If 08adm cannot be read the note stays yellow and says why.'
+    $script:DomainNote = $null
+    Update-GuestDomainNote
+    Assert $true 'Consoles without the note skip the domain check.'
+}
+$refreshBody = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Refresh-GuestStatus' }, $true)[0].Extent.Text
+$noteFns = @('Set-GuestDomainNote', 'Update-GuestDomainNote' | ForEach-Object { $fnName = $_; $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)[0].Extent.Text }) -join "`n"
+Assert ($refreshBody.Contains('Update-GuestDomainNote') -and $noteFns -notmatch 'IsEnabled|RunAllowed|\.run\b') 'Each refresh rechecks the domain, and the note code never touches a Run button.'
+Assert (($script:AdminRunCards -join ',') -eq 'AzureCli,Identity,Network,Tools' -and $script:AdminCliRow.script.Text -eq '08adm.Admin-InstallAzureCli.ps1' -and $script:AdminCliRow.run.Content -eq 'Run' -and $script:AdminCliRow.open.Content -eq 'Open script') 'Azure CLI is a normal step card: Run and Open script on the right, its script named below the text.'
+$adminCards = [ordered]@{
+    Wac    = @{ Xaml = $AdminWacXaml; Title = 'Windows Admin Center'; Buttons = 'btnWacWhatsNew', 'btnWacDownload', 'btnWacFolder'; Text = @('Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer.', 'Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server.', 'Download the installer and install WAC A-mode.') }
+    Deploy = @{ Xaml = $AdminDeployXaml; Title = 'Monitor the Azure Local deployment'; Buttons = @('btnDeployTroubleshooter'); Text = @('Once a deployment is started, progress of actions on the candidate nodes can be monitored with the "Azure Local Deployment Troubleshooter", which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues.', 'This read-only tool does not change any setup steps.') }
+}
+foreach ($key in $adminCards.Keys) {
+    $spec = $adminCards[$key]
+    $cardRoot = [Windows.Markup.XamlReader]::Parse($spec.Xaml)
+    $content = $cardRoot.Child.Children[1].Children
+    $texts = @($content | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text)
+    $buttons = @($spec.Buttons | ForEach-Object { $cardRoot.FindName($_) })
+    Assert ($cardRoot.FindName('num') -and $texts[0] -eq $spec.Title -and (($texts | Select-Object -Skip 1) -join '|') -eq ($spec.Text -join '|') -and @($buttons | Where-Object { -not $_ }).Count -eq 0) "Admin card '$($spec.Title)' has its number, title, text and buttons."
+    if ($key -eq 'Wac') {
+        $positions = @($content | ForEach-Object { if ($_ -is [Windows.Controls.Button] -or $_ -is [Windows.Controls.ProgressBar] -or $_ -is [Windows.Controls.StackPanel]) { $_.Name } else { 'text' } })
+        $statusColumn = $cardRoot.Child.Children[2]
+        $rowNames = @($cardRoot.FindName('wacButtons').Children | ForEach-Object Name) -join ','
+        Assert (($positions -join ',') -eq 'text,text,btnWacWhatsNew,text,text,wacButtons,wacProgress' -and $rowNames -eq 'btnWacDownload,btnWacFolder' -and $buttons[0].Content -match '2611' -and $buttons[1].Content -eq 'Download Windows Admin Center' -and $cardRoot.FindName('wacProgress').Visibility -eq 'Collapsed') 'WAC: what''s new after the first sentence, download after the A-mode text, with a hidden progress bar under it.'
+        Assert ($buttons[2].Content -eq 'Open Downloads Folder' -and $buttons[2].Visibility -eq 'Collapsed' -and "$($buttons[2].ToolTip)" -match 'installer selected') 'Open Downloads Folder sits right of the download button, hidden until the installer is downloaded.'
+        $buttons[2].Visibility = 'Visible'
+        Assert ([Windows.Controls.Grid]::GetColumn($statusColumn) -eq 2 -and $cardRoot.FindName('status') -and $cardRoot.FindName('statusDetail') -and $cardRoot.FindName('numBack')) 'WAC card has a status column on the right, like the step cards.'
+    }
+    if ($key -eq 'Cli') { Assert ($buttons[0].Content -match 'Azure CLI \(winget\)') 'Azure CLI card installs with winget.' }
+    if ($key -eq 'Deploy') { Assert ($buttons[0].Content -eq 'Open deployment troubleshooter' -and "$($buttons[0].ToolTip)" -match 'remoting') 'The deployment card opens the remote deployment troubleshooter.' }
+    $cardRoot.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
+    $cardRoot.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
+    foreach ($width in 960, 1236) {
+        $cardRoot.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
+        $cardRoot.Arrange([Windows.Rect]::new(0, 0, $width, $cardRoot.DesiredSize.Height))
+        $cardRoot.UpdateLayout()
+        Assert ($cardRoot.DesiredSize.Height -le 260) "Admin card '$($spec.Title)' stays compact."
+        foreach ($control in $buttons) {
+            $bounds = $control.TransformToAncestor($cardRoot).TransformBounds([Windows.Rect]::new($control.RenderSize))
+            Assert ($bounds.Left -ge 0 -and $bounds.Right -le $width -and $bounds.Width -gt 0) 'Admin card buttons stay inside the available width.'
+        }
     }
 }
-foreach ($name in 'Open-GuestLink','Start-GuestAzureCliInstall','Start-GuestDeploymentTroubleshooter') {
+$adminWait = [Windows.Markup.XamlReader]::Parse($AdminWaitXaml)
+Assert ($adminWait.FindName('text') -is [Windows.Controls.TextBlock] -and $source.Contains('if ($task.NoteAfter)')) 'A note can follow a setup card.'
+#Step 4 installer download: BITS is mocked; the card's status, progress bar and button follow the job
+$wacStart = $source.IndexOf('$WacJobName  =')
+$wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
+& {
+    . ([scriptblock]::Create($source.Substring($wacStart, $wacEnd - $wacStart)))
+    $WacMinBytes = 1KB
+    $AdminLinks = @{ WacDownload = 'https://aka.ms/DownloadWAC' }
+    $downloads = Join-Path ([IO.Path]::GetTempPath()) ('alf-wacdl-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $downloads)
+    $wacRoot = [Windows.Markup.XamlReader]::Parse($AdminWacXaml)
+    $script:WacCard = @{ numBack = $wacRoot.FindName('numBack'); status = $wacRoot.FindName('status'); statusDetail = $wacRoot.FindName('statusDetail'); download = $wacRoot.FindName('btnWacDownload'); folder = $wacRoot.FindName('btnWacFolder'); progress = $wacRoot.FindName('wacProgress') }
+    $script:WacTimer = $null
+    $script:Job = $null; $script:WacLogs = @()
+    function Write-GuestLog([string]$Text) { $script:WacLogs += $Text }
+    function Get-ALFDownloadsFolder { $downloads }
+    function Resolve-GuestDownloadName { param($Url, $Fallback) 'WindowsAdminCenter2611.exe' }
+    function Start-BitsTransfer { param($Source, $Destination, [switch]$Asynchronous, $Priority, $DisplayName, $ErrorAction) $script:BitsArgs = "$Source|$Destination|$Priority|$DisplayName"; $script:Job = [pscustomobject]@{ JobId = [guid]::NewGuid(); JobState = 'Connecting'; BytesTransferred = 0; BytesTotal = [uint64]::MaxValue; ErrorDescription = ''; DisplayName = $DisplayName; CreationTime = Get-Date; FileList = @([pscustomobject]@{ LocalName = $Destination }) }; $script:Job }
+    function Get-BitsTransfer { param($JobId, $ErrorAction) $script:Job }
+    function Complete-BitsTransfer { param($BitsJob) [IO.File]::WriteAllBytes($script:WacDownload.Temp, [byte[]]::new($script:JobBytes)); $script:Job = $null }
+    function Remove-BitsTransfer { param($BitsJob, $ErrorAction) $script:Job = $null }
+    function Resume-BitsTransfer { param($BitsJob, [switch]$Asynchronous) }
+    function Start-Process { param($FilePath, $ArgumentList, $ErrorAction) $script:Opened = "$FilePath $ArgumentList" }
+    try {
+        $color = { param($brush) $brush.Color.ToString() }
+        Update-GuestWacCard
+        Assert ($script:WacCard.status.Text -eq 'Not started' -and $script:WacCard.statusDetail.Text -eq 'Not downloaded (optional).' -and $script:WacCard.download.Content -eq 'Download Windows Admin Center' -and $script:WacCard.folder.Visibility -eq 'Collapsed') 'Before downloading, step 4 says the installer is not downloaded.'
+        Invoke-GuestWacButton
+        $dest = Join-Path $downloads 'WindowsAdminCenter2611.exe'
+        Assert ($script:BitsArgs -eq "https://aka.ms/DownloadWAC|$dest.download|Foreground|ALF: Windows Admin Center installer" -and $script:WacCard.status.Text -eq 'Downloading' -and $script:WacCard.statusDetail.Text -eq 'Connecting...' -and $script:WacCard.download.Content -eq 'Stop download' -and $script:WacCard.progress.Visibility -eq 'Visible' -and $script:WacCard.progress.IsIndeterminate) 'Download starts a BITS job into Downloads under a temporary name, and the card shows it is connecting.'
+        $script:Job.JobState = 'Transferring'; $script:Job.BytesTransferred = 50MB; $script:Job.BytesTotal = [uint64]200MB
+        Update-GuestWacCard
+        Assert ($script:WacCard.statusDetail.Text -eq '25 % (50 of 200 MB)' -and $script:WacCard.progress.Value -eq 25 -and -not $script:WacCard.progress.IsIndeterminate -and $script:WacCard.folder.Visibility -eq 'Collapsed') 'While downloading, the card shows the percentage and the progress bar moves.'
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
+        Update-GuestWacCard
+        Assert ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download") -and $script:WacCard.status.Text -eq 'Done' -and $script:WacCard.statusDetail.Text -eq 'WindowsAdminCenter2611.exe (0 MB) in Downloads' -and (& $color $script:WacCard.numBack.Background) -eq '#FF107C10' -and $script:WacCard.download.Content -eq 'Download Windows Admin Center' -and $script:WacCard.progress.Visibility -eq 'Collapsed') 'A finished download gets its real name and step 4 turns Done (green number).'
+                Assert ($script:WacCard.folder.Visibility -eq 'Visible') 'Open Downloads Folder appears once the installer is downloaded.'
+                Open-GuestWacFolder
+                Assert ($script:Opened -eq "explorer.exe /select,`"$dest`"") 'Open Downloads Folder opens File Explorer with the installer selected.'
+        Remove-Item -LiteralPath $dest
+                Open-GuestWacFolder
+                Assert ($script:Opened -eq "explorer.exe `"$downloads`"") 'Without the installer it simply opens the Downloads folder.'
+        Start-GuestWacDownload
+        $script:Job.JobState = 'Error'; $script:Job.ErrorDescription = 'The server returned HTTP 404.'
+        Update-GuestWacCard
+        Assert ($script:WacCard.status.Text -eq 'Failed' -and $script:WacCard.statusDetail.Text -eq 'BITS stopped: The server returned HTTP 404.' -and -not $script:WacDownload -and $script:WacLogs[-1] -match 'download it in the browser: https://aka.ms/DownloadWAC') 'A BITS error marks step 4 Failed and logs the browser link.'
+        Start-GuestWacDownload
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 100
+        Update-GuestWacCard
+        Assert ($script:WacCard.status.Text -eq 'Failed' -and $script:WacCard.statusDetail.Text -match 'web page, not the installer' -and -not (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download")) 'A tiny download is a web page: it is deleted and step 4 says so.'
+        Start-GuestWacDownload
+        $script:WacDownload = $null
+        Resume-GuestWacDownload
+        Assert ($script:WacDownload.Dest -eq $dest -and $script:WacLogs[-1] -match 'already running') 'A download still running in BITS is picked up when the console opens again.'
+    }
+    finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $downloads -Recurse -Force }
+}
+foreach ($name in 'Open-GuestLink','Start-GuestDeploymentTroubleshooter') {
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0]
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -381,7 +525,7 @@ function Start-Process {
     if ($script:FailStart) { throw 'Mock start failed' }
     $script:Started = @{ FilePath=$FilePath; ArgumentList=$ArgumentList; WorkingDirectory=$WorkingDirectory }
 }
-function Get-Command { param($Name, $ErrorAction) if ($script:HasWinget) { [pscustomobject]@{ Name=$Name } } }
+function Get-Command { param($Name, $ErrorAction) if ($global:CliHasWinget) { [pscustomobject]@{ Name=$Name; Source='Invoke-FakeWinget' } } }
 try {
     $script:FailStart = $false; $script:Started = $null
     Open-GuestLink 'the Windows Admin Center download' $AdminLinks.WacDownload
@@ -389,15 +533,37 @@ try {
     $script:FailStart = $true
     Open-GuestLink 'the Windows Admin Center 2611 announcement' $AdminLinks.WacWhatsNew
     Assert (@($script:DetailLogs)[-1] -match 'Copy this link' -and @($script:DetailLogs)[-1].Contains($AdminLinks.WacWhatsNew)) 'A browser failure leaves the full link in the log to copy.'
-    $script:FailStart = $false; $script:Started = $null; $script:HasWinget = $false
-    Start-GuestAzureCliInstall
-    Assert ($null -eq $script:Started -and @($script:DetailLogs)[-1] -match 'winget was not found' -and @($script:DetailLogs)[-1].Contains($AdminLinks.AzureCliMsi)) 'Missing winget explains the fix and offers the Azure CLI installer link instead of starting anything.'
-    $script:HasWinget = $true
-    Start-GuestAzureCliInstall
-    Assert ($script:Started.FilePath -eq 'powershell.exe' -and $script:Started.ArgumentList -match '-NoExit' -and $script:Started.ArgumentList.Contains($AzureCliWinget) -and @($script:DetailLogs)[-1].Contains($AzureCliWinget)) 'Azure CLI installs with winget in its own visible PowerShell window.'
-    $script:FailStart = $true
-    Start-GuestAzureCliInstall
-    Assert (@($script:DetailLogs)[-1] -match 'Could not start' -and @($script:DetailLogs)[-1].Contains($AzureCliWinget)) 'A failed launch shows the winget command to run manually.'
+    #Step 5 script: the install check is stubbed (same function name the script loads from ALFGuestStatus.ps1) and winget is a mock
+    $cliFolder = Join-Path ([IO.Path]::GetTempPath()) ('alf-azcli-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $cliFolder)
+    try {
+        Copy-Item -LiteralPath (Join-Path $root '08adm.Admin-InstallAzureCli.ps1') -Destination $cliFolder
+        [IO.File]::WriteAllText((Join-Path $cliFolder 'ALFGuestStatus.ps1'), 'function Get-ALFAzureCliInstall { $global:CliChecks++; $global:CliStates[[Math]::Min($global:CliChecks, $global:CliStates.Count) - 1] }')
+        $cliScript = Join-Path $cliFolder '08adm.Admin-InstallAzureCli.ps1'
+        $installed = [pscustomobject]@{ Path = 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.cmd'; Version = '2.94.1'; Registered = $true }
+        $missing = [pscustomobject]@{ Path = $null; Version = ''; Registered = $false }
+        function Invoke-FakeWinget { $global:WingetCalls++; $global:WingetArgsSeen = $args -join ' '; $global:LASTEXITCODE = $global:WingetExit }
+        function Invoke-CliScript($States, [bool]$Winget, [int]$Exit = 0) {
+            $global:CliStates = @($States); $global:CliChecks = 0; $global:WingetCalls = 0; $global:WingetArgsSeen = ''; $global:WingetExit = $Exit
+            $global:CliHasWinget = $Winget; $global:LASTEXITCODE = 0
+            function Write-Host { param($Object, $ForegroundColor) }
+            try { & $cliScript; return '' } catch { return $_.Exception.Message }
+        }
+        $result = Invoke-CliScript @($installed) $true
+        Assert ($result -eq '' -and $global:WingetCalls -eq 0) 'An installed Azure CLI is reported and not installed again.'
+        $result = Invoke-CliScript @($missing) $false
+        Assert ($result -match 'winget was not found' -and $result.Contains('https://aka.ms/installazurecliwindowsx64') -and $global:WingetCalls -eq 0) 'Missing winget fails the step with the fix and the installer link.'
+        $result = Invoke-CliScript @($missing, $installed) $true
+        Assert ($result -eq '' -and $global:WingetCalls -eq 1 -and $global:WingetArgsSeen -ceq 'install --exact --id Microsoft.AzureCLI --source winget --accept-source-agreements --accept-package-agreements') 'Azure CLI installs by exact winget id without interactive agreement prompts, then is found.'
+        $result = Invoke-CliScript @($missing) $true 1
+        Assert ($result -match 'winget ended with exit code 1') 'A winget failure fails the step.'
+        $result = Invoke-CliScript @($missing, $missing) $true
+        Assert ($result -match 'az\.cmd was not found') 'An install that leaves no az.cmd fails the step.'
+    }
+    finally {
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $cliFolder -Recurse -Force
+        foreach ($name in 'CliStates', 'CliChecks', 'WingetCalls', 'WingetArgsSeen', 'WingetExit', 'CliHasWinget') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "variable:global:$name" -ErrorAction SilentlyContinue }
+    }
     $deployFolder = Join-Path ([IO.Path]::GetTempPath()) ('alf-deploy-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $deployFolder)
     try {

@@ -1,11 +1,12 @@
-﻿# Version: ALF Lab Builder 2.2.02
+﻿# Version: ALF Lab Builder 2.2.07
 # Runs one guest configuration step. A receipt records execution, not configuration verification.
 param(
     [Parameter(Mandatory = $true)][string]$ScriptPath,
     [Parameter(Mandatory = $true)][string]$ResultPath,
     [string]$TargetSolutionVersionOverride = '',
     [switch]$NoTargetSolutionVersion,
-    [switch]$DiskEraseConfirmed
+    [switch]$DiskEraseConfirmed,
+    [ValidateSet('', 'Tools', 'Network', 'Identity')][string]$Part = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,10 @@ try {
     if ($DiskEraseConfirmed) {
         if ([IO.Path]::GetFileName($ScriptPath) -ine '12.Node-Configure.ps1') { throw 'Disk-erase confirmation is only valid for the node configuration step.' }
         $stepParameters.DiskEraseConfirmed = $true
+    }
+    if ($Part) {
+        if ([IO.Path]::GetFileName($ScriptPath) -ine '08adm.Admin-Configure.ps1') { throw 'A part is only valid for the admin station configuration script.' }
+        $stepParameters.Part = $Part
     }
     & $ScriptPath @stepParameters
     if ($LASTEXITCODE -ne 0) { throw "A native command returned exit code $LASTEXITCODE." }

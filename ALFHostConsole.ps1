@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.02   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -25,7 +25,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.2.02"
+$ALFVersion = "2.2.07"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -105,10 +105,11 @@ $Tasks = @(
         Text  = "$([char]0x2022) Confirm Hyper-V time sync disabled`n$([char]0x2022) Copy consoles and files into C:\ISO`n$([char]0x2022) Add ALF DC Console & ALF Admin Console shortcuts to all users' desktops" }
     [pscustomobject]@{ Id = "Nodes";    Kind = "Script";   Script = "10.Host-CreateNodeVMs.ps1"; Args = ""; Needs = @("Disk", "AzureLocalIso", "Switches")
         Title = "Create the Azure Local node VMs"
-        Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node." }
+        Text  = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node."
+        NoteAfter = "Once the node VMs are created, open the Hyper-V console of each node and complete the Azure Stack HCI OS installation. Set a password for the `"Administrator`" account that is long and complex - min 14 characters with complexity. Then proceed to the next step." }
     [pscustomobject]@{ Id = "Prepare";  Kind = "Script";   Script = "11.Host-PrepareNodes.ps1"; Args = ""; Needs = @("Nodes")
         Title = "Prepare the nodes"
-        Text  = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)." }
+        Text  = "$([char]0x2022) Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames)`n$([char]0x2022) Confirm Hyper-V Time Synchronization is disabled`n$([char]0x2022) Copy configuration script files into C:\ISO of each VM`n$([char]0x2022) Use `"C:\ISO\Launch-ALFNodeConsole.cmd`" in each node VM (SConfig option 15 to get PowerShell prompt)" }
 )
 
 
@@ -209,6 +210,14 @@ $RowXaml = @'
       <Button Name="extra" Width="125" Height="34"/>
     </StackPanel>
   </Grid>
+</Border>
+'@
+
+#Guidance banner shown after a step card (the step's NoteAfter text). Text is set from code.
+$NoteXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
+  <TextBlock Name="text" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#5C4100"/>
 </Border>
 '@
 
@@ -362,7 +371,7 @@ function Set-HostNodeNames([string[]]$Names) {
     (Get-Task 'Nodes').Text = "Creates $(Join-ALFNodeNames $NodeNames) with Hyper-V Time Synchronization disabled and starts them from the Azure Local ISO. Then install Azure Local on each node."
     $script:Rows['Nodes'].desc.Text = (Get-Task 'Nodes').Text
     $prepare = Get-Task 'Prepare'
-    $prepare.Text = "Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames). Disables Hyper-V Time Synchronization on each selected VM. Copies into C:\ISO INSIDE each VM: 12.Node-Configure.ps1, 14.Node-ArcRegister.ps1, ALFGuestConsole.ps1, ALFGuestStepRunner.ps1, ALFGuestStatus.ps1, ALFGuestDisplay.ps1 and Launch-ALFNodeConsole.cmd, and removes the node troubleshooter (AzureLocal-DeploymentTroubleshooter.ps1) left by older releases. The launcher opens the shared ALFGuestConsole in Node mode; there is no separate ALFNodeConsole.ps1. After guest copy verification, open C:\ISO\Launch-ALFNodeConsole.cmd in each VM (SConfig option 15)."
+    $prepare.Text = "$([char]0x2022) Targets the VM names applied in step 9: $(Join-ALFNodeNames $NodeNames)`n$([char]0x2022) Confirm Hyper-V Time Synchronization is disabled`n$([char]0x2022) Copy configuration script files into C:\ISO of each VM`n$([char]0x2022) Use `"C:\ISO\Launch-ALFNodeConsole.cmd`" in each node VM (SConfig option 15 to get PowerShell prompt)"
     $script:Rows['Prepare'].desc.Text = $prepare.Text
 }
 
@@ -453,10 +462,14 @@ function Get-TaskCheck($Task) {
         }
         "Nodes" {
             if (-not $hyperV) { return @{ State = "NotDone"; Detail = "Needs Hyper-V" } }
-            $vms = @($NodeNames | ForEach-Object { Get-VM -Name $_ -ErrorAction SilentlyContinue })
-            if ($vms.Count -eq $NodeNames.Count) { return @{ State = "Done"; Detail = (($vms | ForEach-Object { "$($_.Name) - $($_.State)" }) -join "`n") } }
-            if ($vms.Count) { return @{ State = "Attention"; Detail = "$($vms.Count) of $($NodeNames.Count) node VMs found" } }
-            return @{ State = "NotDone"; Detail = "" }
+            #One line per planned node: its Hyper-V state (Running, Off, Saved...) or Absent
+            $found = 0
+            $lines = @($NodeNames | ForEach-Object {
+                $vm = Get-VM -Name $_ -ErrorAction SilentlyContinue
+                if ($vm) { $found++; "${_}: $($vm.State)" } else { "${_}: Absent" }
+            })
+            $state = if ($found -eq $NodeNames.Count) { "Done" } elseif ($found) { "Attention" } else { "NotDone" }
+            return @{ State = $state; Detail = ($lines -join "`n") }
         }
         "Prepare" {
             $checks = @($NodeNames | ForEach-Object {
@@ -932,6 +945,11 @@ foreach ($t in $Tasks) {
     $row.run.Add_Click({ param($sender, $e) Invoke-RunButton $sender.Tag })
     $row.extra.Add_Click({ param($sender, $e) Invoke-ExtraButton $sender.Tag })
     $ui.panelTasks.Children.Add($card) | Out-Null
+    if ($t.NoteAfter) {
+        $note = [Windows.Markup.XamlReader]::Parse($NoteXaml)
+        $note.FindName('text').Text = $t.NoteAfter
+        $ui.panelTasks.Children.Add($note) | Out-Null
+    }
     $script:Rows[$t.Id] = $row
 }
 
