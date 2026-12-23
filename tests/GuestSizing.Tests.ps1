@@ -95,9 +95,11 @@ Assert ((Test-ALFOnPremisesHost @{ SuperHostType = 'OnPremises' }) -and (Test-AL
 Assert ((Get-Command Get-ALFPlannedGuestSizing).Definition.Contains("SuperHostType='{{SuperHostType}}'")) 'Scripts 04dc, 04adm and 10 receive the Super Host type, so on-premises RAM is not matched to an Azure size.'
 
 Assert (@('', 'starter', '{{SizingMode}}', 'unknown' | Where-Object { (Get-ALFSizingMode $_) -ne 'Starter' }).Count -eq 0 -and (Get-ALFSizingMode 'crazy') -eq 'Crazy' -and (Get-ALFSizingMode 'FASTTRACK') -eq 'Fasttrack') 'A blank, unknown or unfilled sizing option is the starter template; names match in any case.'
-$fast = Get-ALFFasttrackSizing
 $exampleByKey = @{}; foreach ($row in (Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'LabValues.example.json') -Raw | ConvertFrom-Json).Values) { $exampleByKey[$row.Key] = $row.Value }
-Assert ($fast.Count -eq 11 -and @($fast.Keys | Where-Object { $exampleByKey[$_] -cne $fast[$_] }).Count -eq 0) 'Fasttrack sets the same sizing a new plan starts with.'
+#The sizing a new plan starts with, as Fast Track/starter values (there are no built-in values; tests build their own)
+function New-TestPreset { $p = [ordered]@{}; foreach ($key in Get-ALFSizingKeys) { $p[$key] = [string]$exampleByKey[$key] }; $p }
+$fast = New-TestPreset
+Assert ($fast.Count -eq 11 -and @($fast.Keys | Where-Object { -not $fast[$_] }).Count -eq 0 -and -not (Get-Command Get-ALFFasttrackSizing -ErrorAction SilentlyContinue)) 'The 11 sizing keys all have values in a new plan, and there are no built-in Fast Track values.'
 $fastValues = @{ SizingMode = 'Fasttrack' }; foreach ($key in $fast.Keys) { $fastValues[$key] = $fast[$key] }
 $fastBudget = Test-ALFLabSizing $fastValues
 Assert ($fastBudget.NodeCount -eq 2 -and $fastBudget.GuestMemoryGB -eq 78 -and $fastBudget.RemainingHostMemoryGB -eq 18) 'Fasttrack is the default 2-node lab on Standard_D48als_v7.'
@@ -310,13 +312,13 @@ Assert ($changed.Count -eq 3 -and (@($sizingRows[0..3] | ForEach-Object Value) -
 Assert (@(Set-ALFSizingModeValues $sizingRows 'Fasttrack' $fast).Count -eq 0) 'Choosing fasttrack again changes nothing.'
 $null = Set-ALFSizingModeValues $sizingRows 'Crazy' $null
 Assert (@($sizingRows | Where-Object Locked).Count -eq 0 -and $sizingRows[0].Value -eq 'Standard_D48als_v7') 'Let''s get crazy!! unlocks the sizing rows and keeps their values.'
-$starterValues = Get-ALFFasttrackSizing; $starterValues.NodeCount = '3'
+$starterValues = New-TestPreset; $starterValues.NodeCount = '3'
 $starterChanges = @(Set-ALFSizingModeValues $sizingRows 'Starter' $starterValues)
 Assert ($starterChanges.Count -eq 1 -and $sizingRows[2].Value -eq '3' -and @($sizingRows | Where-Object Locked).Count -eq 0) 'The starter template applies its recorded values and leaves the rows editable.'
 $unchosen = @(Set-ALFSizingModeValues $sizingRows '' $fast)
 Assert ($unchosen.Count -eq 1 -and $sizingRows[2].Value -eq '2' -and @($sizingRows[0..3] | Where-Object { -not $_.Locked }).Count -eq 0 -and -not $sizingRows[4].Locked) 'Until an option is chosen, the fasttrack values are filled in and locked.'
 $typeRows = @((New-SizingRow 'SuperHostType' 'AzureVM'), (New-SizingRow 'HostVMSize' 'Standard_E32s_v5'), (New-SizingRow 'HostMemoryGB' '96'))
-$onPremisesPreset = Get-ALFFasttrackSizing; $onPremisesPreset.HostVMSize = 'Custom (on-premises)'; $onPremisesPreset.HostMemoryGB = '256'
+$onPremisesPreset = New-TestPreset; $onPremisesPreset.HostVMSize = 'Custom (on-premises)'; $onPremisesPreset.HostMemoryGB = '256'
 $typeChanges = @(Set-ALFSizingModeValues $typeRows 'Fasttrack' $onPremisesPreset)
 Assert ($typeChanges -contains 'SuperHostType label: AzureVM -> OnPremises' -and $typeRows[0].Value -eq 'OnPremises' -and $typeRows[1].Value -eq 'Standard_E32s_v5' -and $typeRows[2].Value -eq '256') 'Values saved for an on-premises Super Host choose it and keep the plan''s Azure size instead of writing Custom (on-premises) into the SKU.'
 Assert (-not $typeRows[0].Locked -and $typeRows[1].Locked -and -not $typeRows[2].Locked) 'Fast Track locks the SKU but not the Super Host type or an on-premises host''s RAM.'
@@ -355,31 +357,63 @@ Assert (($choices -join ',') -ceq '[Starter],[],[],[Crazy],[Fasttrack],[Starter]
 
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'ALFHostSizing.ps1')
 $shipped = Read-ALFSizingPresets (Join-Path (Split-Path $PSScriptRoot -Parent) 'SizingPresets.json')
-Assert ($shipped.Warnings.Count -eq 0 -and $shipped.Presets.Fasttrack.Count -eq 11 -and $shipped.Presets.Starter.Count -eq 11) 'The shipped SizingPresets.json has usable fasttrack and starter values.'
+Assert ($shipped.Problems.Count -eq 0 -and -not $shipped.Missing -and $shipped.Presets.Fasttrack.Count -eq 11 -and @($fast.Keys | Where-Object { $shipped.Presets.Starter[$_] -cne $fast[$_] }).Count -eq 0) 'The shipped SizingPresets.json has usable Fast Track values, and its starter template is the sizing a new plan starts with.'
 $presetFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-SizingPresets-' + [guid]::NewGuid().ToString('N') + '.json')
 try {
     $none = Read-ALFSizingPresets $presetFile
-    Assert ($none.Warnings.Count -eq 0 -and @($fast.Keys | Where-Object { $none.Presets.Fasttrack[$_] -cne $fast[$_] -or $none.Presets.Starter[$_] -cne $fast[$_] }).Count -eq 0) 'Without SizingPresets.json both options use the built-in values.'
-    $threeNodes = Get-ALFFasttrackSizing
+    Assert ($none.Missing -and $none.Presets.Count -eq 0 -and $none.Problems.Fasttrack -match 'was not found' -and $none.Problems.Starter -match 'was not found') 'Without SizingPresets.json neither option has values - there are no built-in ones.'
+    $threeNodes = New-TestPreset
     $threeNodes.HostVMSize = 'Standard_E32s_v5'; $threeNodes.HostAvailableVcpus = '32'; $threeNodes.HostMemoryGB = '256'; $threeNodes.NodeCount = '3'; $threeNodes.NodeMemoryGB = '48'
     Assert ((Test-ALFSizingPreset $threeNodes) -eq '') 'A 3-node E32s_v5 sizing can be recorded.'
-    Write-ALFSizingPresets $presetFile @{ Fasttrack = $threeNodes; Starter = (Get-ALFFasttrackSizing) }
+    Write-ALFSizingPresets $presetFile @{ Fasttrack = $threeNodes; Starter = (New-TestPreset) }
     $bytes = [IO.File]::ReadAllBytes($presetFile)
     $read = Read-ALFSizingPresets $presetFile
-    Assert ($read.Warnings.Count -eq 0 -and @($threeNodes.Keys | Where-Object { $read.Presets.Fasttrack[$_] -cne $threeNodes[$_] }).Count -eq 0 -and $bytes[0] -eq 0xEF -and -not ([Text.Encoding]::UTF8.GetString($bytes) -match '(?<!\r)\n')) 'Recorded values read back the same; the file is UTF-8 with CRLF like LabValues.json.'
+    Assert ($read.Problems.Count -eq 0 -and @($threeNodes.Keys | Where-Object { $read.Presets.Fasttrack[$_] -cne $threeNodes[$_] }).Count -eq 0 -and $bytes[0] -eq 0xEF -and -not ([Text.Encoding]::UTF8.GetString($bytes) -match '(?<!\r)\n') -and ([Text.Encoding]::UTF8.GetString($bytes)) -match 'there are no built-in values') 'Recorded values read back the same; the file is UTF-8 with CRLF like LabValues.json and says there are no built-in values.'
     Assert ((Format-ALFSizingPreset $read.Presets.Fasttrack) -ceq 'Standard_E32s_v5, 32 vCPUs, 256 GB RAM (16 GB reserved); DC 2 vCPUs/2 GB; admin station 2 vCPUs/4 GB; 3 nodes at 12 vCPUs/48 GB each') 'The recorded values are described in one line for tooltips and questions.'
-    Set-Content -LiteralPath $presetFile -Value '{ "Fasttrack": { "NodeMemoryGB": 32 }, "Starter": { "HostMemoryGB": "64" } }'
+    $starterOnly = New-TestPreset; $starterOnly.NodeVcpus = '14'
+    Write-ALFSizingPresets $presetFile @{ Starter = $starterOnly }
+    $read = Read-ALFSizingPresets $presetFile
+    Assert ($read.Presets.Fasttrack.NodeCount -eq '3' -and $read.Presets.Starter.NodeVcpus -eq '14') 'Saving one option keeps the other option in the file.'
+    Set-Content -LiteralPath $presetFile -Value '{ "Fasttrack": { "HostVMSize": "Standard_D48als_v7", "HostAvailableVcpus": 20, "HostMemoryGB": 96, "HostMemoryReserveGB": 16, "DCVcpus": 2, "DCMemoryGB": 2, "AdminVcpus": 2, "AdminMemoryGB": 4, "NodeVcpus": 12, "NodeMemoryGB": 32, "NodeCount": 2 }, "Starter": { "HostMemoryGB": "64" } }'
     $partial = Read-ALFSizingPresets $presetFile
-    Assert ($partial.Presets.Fasttrack.NodeMemoryGB -ceq '32' -and $partial.Presets.Fasttrack.HostVMSize -eq 'Standard_D48als_v7' -and $partial.Presets.Starter.HostMemoryGB -eq '96' -and $partial.Warnings.Count -eq 1 -and $partial.Warnings[0] -match 'Starter values .* not used') 'A value left out (or typed as a number) works; an option that fails the starter checks falls back to the built-in values with a warning.'
-    $refreshedOnly = Get-ALFFasttrackSizing; $refreshedOnly.HostVMSize = 'Standard_D96als_v7'
+    Assert ($partial.Presets.Fasttrack.NodeMemoryGB -ceq '32' -and -not $partial.Presets.Contains('Starter') -and $partial.Problems.Starter -match 'Starter values .* not usable: HostVMSize has no value') 'Numbers typed without quotes work; an option with a value left out is not used, and the problem names it - nothing is filled in.'
+    $refreshedOnly = New-TestPreset; $refreshedOnly.HostVMSize = 'Standard_D96als_v7'
     Assert ((Test-ALFSizingPreset $refreshedOnly) -match 'not a built-in size') 'Only sizes known offline can be recorded, so a locked fasttrack plan never needs an Azure refresh.'
-    $onPremises = Get-ALFFasttrackSizing; $onPremises.HostVMSize = 'Custom (on-premises)'; $onPremises.HostAvailableVcpus = '64'; $onPremises.HostMemoryGB = '256'
+    $onPremises = New-TestPreset; $onPremises.HostVMSize = 'Custom (on-premises)'; $onPremises.HostAvailableVcpus = '64'; $onPremises.HostMemoryGB = '256'
     Assert ((Test-ALFSizingPreset $onPremises) -eq '') 'Custom (on-premises) can be recorded.'
-    $belowMinimum = Get-ALFFasttrackSizing; $belowMinimum.NodeVcpus = '8'
+    $belowMinimum = New-TestPreset; $belowMinimum.NodeVcpus = '8'
     Assert ((Test-ALFSizingPreset $belowMinimum) -match 'at least 12') 'Sizing below the lab minimums (Let''s get crazy!! values) is not recorded.'
     Set-Content -LiteralPath $presetFile -Value '{ broken'
     $broken = Read-ALFSizingPresets $presetFile
-    Assert ($broken.Warnings.Count -eq 1 -and $broken.Presets.Starter.NodeCount -eq '2') 'A damaged SizingPresets.json is reported and the built-in values are used.'
+    Assert ($broken.Presets.Count -eq 0 -and $broken.Problems.Fasttrack -match 'could not be read' -and -not $broken.Missing) 'A damaged SizingPresets.json is reported and neither option has values.'
+
+    #The Planning Console reads the file again whenever it needs the values, and creates a missing one from the plan
+    foreach ($name in 'Update-SizingPresets', 'Get-CurrentSizingPreset', 'Get-SizingModeTitle', 'Test-OnPremisesPlan') {
+        . ([scriptblock]::Create($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)[0].Extent.Text))
+    }
+    $SizingPresetsFile = $presetFile
+    $script:PresetLog = @(); function Write-Log([string]$Text) { $script:PresetLog += @($Text) }
+    $items = @(foreach ($key in $fast.Keys) { [pscustomobject]@{ Key = $key; Value = $fast[$key] } }) + [pscustomobject]@{ Key = 'SuperHostType'; Value = 'AzureVM' }
+    $script:SizingPresets = @{}; $script:SizingPresetProblems = @{}
+    Remove-Item -LiteralPath $presetFile
+    Update-SizingPresets | Out-Null
+    Assert ((Test-Path -LiteralPath $presetFile) -and @($fast.Keys | Where-Object { $script:SizingPresets.Fasttrack[$_] -cne $fast[$_] -or $script:SizingPresets.Starter[$_] -cne $fast[$_] }).Count -eq 0 -and @($script:PresetLog | Where-Object { $_ -match '^Created .* from this plan''s sizing' }).Count -eq 1) 'A missing SizingPresets.json is created from the current plan''s sizing, for both options.'
+    $edited = New-TestPreset; $edited.NodeCount = '3'; $edited.HostVMSize = 'Standard_E32s_v5'; $edited.HostAvailableVcpus = '32'; $edited.HostMemoryGB = '256'
+    Write-ALFSizingPresets $presetFile @{ Fasttrack = $edited }
+    Update-SizingPresets | Out-Null
+    Assert ($script:SizingPresets.Fasttrack.NodeCount -eq '3' -and (Get-SizingModeTitle 'Fasttrack') -eq '3-Node Azure Local Fast Track') 'An edit to the file is picked up the next time the values are needed, without Reload.'
+    Set-Content -LiteralPath $presetFile -Value '{ broken'
+    $script:PresetLog = @()
+    Update-SizingPresets | Out-Null
+    Assert (-not $script:SizingPresets.Contains('Fasttrack') -and $script:SizingPresetProblems.Fasttrack -match 'could not be read' -and (Get-SizingModeTitle 'Fasttrack') -eq 'Azure Local Fast Track' -and @($script:PresetLog | Where-Object { $_ -match '^WARNING: .*could not be read' }).Count -eq 2 -and (Get-Content -LiteralPath $presetFile -Raw).Trim() -eq '{ broken') 'A damaged file is reported, not overwritten, and the Fast Track button has no values.'
+    Remove-Item -LiteralPath $presetFile
+    ($items | Where-Object Key -eq 'NodeVcpus').Value = '8'
+    Update-SizingPresets | Out-Null
+    Assert (-not (Test-Path -LiteralPath $presetFile) -and @($script:PresetLog | Where-Object { $_ -match 'not found, and this plan''s sizing can''t be used' }).Count -eq 1) 'A plan whose sizing fails the checks does not create the file.'
+    $selectText = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Select-SizingMode'}, $true)[0].Extent.Text
+    Assert ($selectText.IndexOf('Update-SizingPresets') -ge 0 -and $selectText.IndexOf('Update-SizingPresets') -lt $selectText.IndexOf('$preset = $script:SizingPresets[$Mode]') -and $selectText.Contains("Write-Log `"Sizing option not changed: `$problem`"")) 'Clicking Fast Track or starter template reads the file first, and does nothing (with a message) when its values can''t be used.'
+    $menuText = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-SizingPresetMenu'}, $true)[0].Extent.Text
+    Assert ($menuText -notmatch 'built-in' -and $menuText.Contains('Save current sizing as the') -and $menuText.Contains('Open SizingPresets.json')) 'The right-click menu has Save and Open, and no reset to built-in values.'
 }
 finally { Remove-Item -LiteralPath $presetFile -ErrorAction SilentlyContinue }
 Write-Output "PASS: $script:Passed guest-sizing checks; no provisioning."

@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.08
+# Version: ALF Lab Builder 2.2.09
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.08'
+$ALFVersion = '2.2.09'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -426,6 +426,54 @@ function Set-GuestCardState($Card, $Check) {
     $Card.statusDetail.Text = $Check.Detail
     $Card.numBack.Background = if ($Check.State -eq 'Done') { $Colors.Done } else { $Colors.Running }
 }
+#Run buttons: while a step's PowerShell window is open, its Run button pulses blue with a spinning ring and says
+#"Running..."; clicking it brings that window to the front. Identical in ALFHostConsole.ps1 and ALFGuestConsole.ps1.
+function Set-ALFRunButtonRunning($Button, [bool]$Running, [string]$ToolTip = '') {
+    $isRunning = [bool]$Button.Resources['ALFRunning']
+    if ($Running -and $ToolTip) { $Button.ToolTip = $ToolTip }
+    if ($Running -eq $isRunning) { return }
+    if (-not $Running) {
+        $Button.Resources.Remove('ALFRunning')
+        foreach ($property in [Windows.Controls.Control]::TemplateProperty, [Windows.Controls.Control]::BackgroundProperty, [Windows.Controls.Control]::ForegroundProperty, [Windows.FrameworkElement]::CursorProperty, [Windows.FrameworkElement]::ToolTipProperty) { $Button.ClearValue($property) }
+        $Button.Content = 'Run'
+        return
+    }
+    $Button.Resources['ALFRunning'] = $true
+    $Button.Template = [Windows.Markup.XamlReader]::Parse('<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button"><Border Background="{TemplateBinding Background}" BorderBrush="#073763" BorderThickness="1" CornerRadius="3"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate>')
+    $content = [Windows.Markup.XamlReader]::Parse('<StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Orientation="Horizontal"><Grid Width="14" Height="14" Margin="0,0,6,0" RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center"><Ellipse Stroke="#59FFFFFF" StrokeThickness="2"/><Path Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 7,1 A 6,6 0 0 1 13,7"/></Grid><TextBlock Text="Running..." Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/></StackPanel>')
+    $spin = New-Object Windows.Media.RotateTransform
+    $content.Children[0].RenderTransform = $spin
+    $turn = New-Object Windows.Media.Animation.DoubleAnimation 0, 360, ([Windows.Duration]::new([TimeSpan]::FromSeconds(1)))
+    $turn.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $spin.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $turn)
+    $dark = [Windows.Media.Color]::FromRgb(0x0B, 0x53, 0x94); $light = [Windows.Media.Color]::FromRgb(0x3D, 0x85, 0xC6)
+    $brush = New-Object Windows.Media.SolidColorBrush $dark
+    $pulse = New-Object Windows.Media.Animation.ColorAnimation $dark, $light, ([Windows.Duration]::new([TimeSpan]::FromSeconds(0.9)))
+    $pulse.AutoReverse = $true
+    $pulse.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $brush.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $pulse)
+    $Button.Background = $brush
+    $Button.Foreground = [Windows.Media.Brushes]::White
+    $Button.Cursor = [Windows.Input.Cursors]::Hand
+    $Button.Content = $content
+    $Button.IsEnabled = $true
+}
+
+#Brings a running step's PowerShell window to the front. Windows Terminal hosts the window in another process,
+#so without a window handle it is found by the title the step window sets ("ALF step - <script>").
+function Show-ALFStepWindow($Process, [string]$Title) {
+    if (-not ('ALF.StepWindow' -as [type])) {
+        Add-Type -Namespace ALF -Name StepWindow -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);'
+    }
+    $handle = [IntPtr]::Zero
+    try { $Process.Refresh(); $handle = [IntPtr]$Process.MainWindowHandle } catch { }
+    if ($handle -ne [IntPtr]::Zero) {
+        if ([ALF.StepWindow]::IsIconic($handle)) { [ALF.StepWindow]::ShowWindow($handle, 9) | Out-Null }   #9 = restore
+        return [ALF.StepWindow]::SetForegroundWindow($handle)
+    }
+    if ($Title) { try { return [bool](New-Object -ComObject WScript.Shell).AppActivate($Title) } catch { } }
+    return $false
+}
 function Refresh-GuestNodeDetails {
     try {
         $ui.txtArcValues.Text = Get-ALFGuestArcSettingsText $Here $script:NodeTargetVersion $script:NodeTargetVersionRemoved
@@ -460,8 +508,15 @@ function Refresh-GuestStatus {
         $script:Current[$task.Id] = $check
         $card = $script:Cards[$task.Id]
         Set-GuestCardState $card $check
-        $card.run.IsEnabled = -not $busy -and $check.RunAllowed
-        $card.run.ToolTip = if ($check.RunAllowed) { 'Run this setup script.' } else { $check.Detail }
+        if ($check.State -eq 'Running' -and $script:Processes.ContainsKey($task.Id)) {
+            $since = try { " since $($script:Processes[$task.Id].StartTime.ToString('HH:mm'))" } catch { '' }
+            Set-ALFRunButtonRunning $card.run $true "Running in its own PowerShell window$since. Click to bring that window to the front."
+        }
+        else {
+            Set-ALFRunButtonRunning $card.run $false
+            $card.run.IsEnabled = -not $busy -and $check.RunAllowed
+            $card.run.ToolTip = if ($check.RunAllowed) { 'Run this setup script.' } else { $check.Detail }
+        }
         $card.open.IsEnabled = Test-Path -LiteralPath (Join-Path $Here $task.Script)
         if ($check.State -eq 'Done' -and -not $task.Optional) { $done++ }
     }
@@ -580,6 +635,11 @@ function Confirm-GuestDestructiveStep {
 function Start-GuestStep([string]$Id) {
     $task = $Tasks | Where-Object Id -eq $Id | Select-Object -First 1
     if (-not $task) { throw "Unknown guest step '$Id'." }
+    if ($script:Processes.ContainsKey($Id) -and -not $script:Processes[$Id].HasExited) {
+        #The Running... button: bring the step's window to the front
+        if (-not (Show-ALFStepWindow $script:Processes[$Id] "ALF step - $($task.Script)")) { Write-GuestLog "Could not bring the $($task.Script) window to the front - look for 'ALF step - $($task.Script)' on the taskbar." }
+        return
+    }
     if (@($script:Processes.Values | Where-Object { -not $_.HasExited }).Count) { Write-GuestLog 'Wait for the current step window to close.'; return }
     if ($Role -eq 'Node' -and $Id -eq 'Arc' -and $ui.txtTargetVersion.Text.Trim() -cne $script:NodeTargetVersion) {
         Write-GuestLog 'Apply the target version change or restore the saved text before running Arc.'

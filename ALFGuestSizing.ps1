@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.08
+﻿# Version: ALF Lab Builder 2.2.09
 # Shared planning and creation checks for the four nested guests.
 function Get-ALFGuestSizingFields {
     @(
@@ -33,19 +33,16 @@ function Get-ALFSizingMode([string]$Mode) {
     return 'Starter'
 }
 
-#The built-in fasttrack and starter template values (used when SizingPresets.json has none):
-#Standard_D48als_v7 with 20 vCPUs and 96 GB, and every guest at its default.
-function Get-ALFFasttrackSizing {
-    $values = [ordered]@{ HostVMSize = 'Standard_D48als_v7'; HostAvailableVcpus = '20' }
-    foreach ($field in Get-ALFGuestSizingFields) { $values[$field.Key] = $field.Default }
-    $values['NodeCount'] = '2'
-    return $values
+#The sizing rows the Fast Track and starter template buttons set. Their values come only from SizingPresets.json
+#(beside the Planning Console); there are no built-in values.
+function Get-ALFSizingKeys {
+    @('HostVMSize', 'HostAvailableVcpus') + @(Get-ALFGuestSizingFields | ForEach-Object { $_.Key }) + @('NodeCount')
 }
 
 function Get-ALFNodeCountRow([string]$Group) {
     [pscustomobject]@{
         Key='NodeCount'; Group=$Group; Label='Number of Azure Local nodes (2-16)'; Value='2'
-        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2208Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
+        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2209Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
         Example='2'; Pattern='^([2-9]|1[0-6])$'
         Hint='2 to 16. Budgets node RAM/vCPU on the SuperHost; Host Console step 9 can still change it.'
         UsedIn='ALFGuestSizing.ps1, 00, 04dc, 04adm, 10, 11, ALFHostConsole.ps1'

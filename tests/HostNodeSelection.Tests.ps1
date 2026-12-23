@@ -156,8 +156,17 @@ try {
     $wrapper = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([regex]::Match($script:Launched, '-EncodedCommand (\S+)').Groups[1].Value))
     Assert ($wrapper -match "& '\.\\05\.Host-CopyScriptsToVM\.ps1' -CopyServerVhd" -and @($script:Logs | Where-Object { $_ -match '^Started 05\.Host-CopyScriptsToVM\.ps1 -CopyServerVhd in a new window' }).Count -eq 1) 'Run passes -CopyServerVhd to script 05 and logs it.'
     Assert (-not $copyRow.copyServerVhd.IsEnabled) 'The checkbox is locked while a step runs.'
+    Assert ($copyRow.run.IsEnabled -and $copyRow.run.Content.Children[1].Text -ceq 'Running...' -and $copyRow.run.Background.HasAnimatedProperties -and $script:Rows.Prepare.run.Content -ceq 'Run' -and -not $script:Rows.Prepare.run.IsEnabled) 'The running step''s button turns into a pulsing Running... button; the other Run buttons wait.'
+    $script:Shown = ''
+    & {
+        function Show-ALFStepWindow { param($Process, $Title) $script:Shown = $Title; $false }
+        function Start-LabScript { $script:Shown += ' (started again!)' }
+        Invoke-RunButton 'Copy'
+    }
+    Assert ($script:Shown -ceq 'ALF step - 05.Host-CopyScriptsToVM.ps1' -and $script:LastLog -match "look for 'ALF step - 05\.Host-CopyScriptsToVM\.ps1' on the taskbar") 'Clicking Running... brings the step window to the front instead of starting it again, and says where to look if it can''t.'
     $script:Running = $null
     Update-Buttons
+    Assert ($copyRow.run.Content -ceq 'Run' -and $copyRow.run.IsEnabled -and -not $copyRow.run.Background.HasAnimatedProperties) 'When the step finishes, its button is a plain Run button again.'
     $copyRow.copyServerVhd.IsChecked = $false
     Assert ($copyRow.copyServerVhd.IsEnabled -and (Get-TaskArgs (Get-Task 'Copy')) -eq '' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1' -and $script:LastLog -match 'will not copy') 'Unticking removes the switch again.'
 

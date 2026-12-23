@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,17 +23,18 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.2.08"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.2.09"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
 $script:HostSkus = @()
 $script:HostSkuContext = ''
 $script:SizingMode = 'Starter'   #chosen with the three sizing option buttons; saved in LabValues.json
-#Values the fasttrack and starter template buttons apply. Read from SizingPresets.json when a plan loads;
-#right-click either button to record the current sizing there.
+#Values the fasttrack and starter template buttons apply - only from SizingPresets.json, read again each time a
+#plan loads and each time either button is clicked; right-click either button to record the current sizing there.
 $SizingPresetsFile = Join-Path $PSScriptRoot 'SizingPresets.json'
-$script:SizingPresets = @{ Fasttrack = (Get-ALFFasttrackSizing); Starter = (Get-ALFFasttrackSizing) }
+$script:SizingPresets = @{}
+$script:SizingPresetProblems = @{}
 
 #Section colours: each numbered section belongs to a phase, which sets its header colour
 #   Lab     (blue)   - building the lab platform: Azure, the Super Host, the lab network, the lab VMs, the admin station
@@ -201,7 +202,7 @@ public class LabValue : INotifyPropertyChanged {
         </StackPanel>
         <!-- Sizing options. They set or unlock the sizing rows in sections 2 and 4. A new plan has none chosen (no Tag: all
              three tinted, the Fast Track values filled in and locked); once one is chosen it is Tag=Selected and the others Muted.
-             The fasttrack title and both tooltips are filled in from SizingPresets.json when the plan loads. -->
+             The fasttrack title and both tooltips are filled in from SizingPresets.json, read when the plan loads and on each click. -->
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
           <Button Name="btnModeFasttrack" Style="{StaticResource SizingFastTrack}">
             <StackPanel><TextBlock Name="txtFasttrackTitle" Text="2-Node Azure Local Fast Track" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock Text="no customization" FontSize="13" HorizontalAlignment="Center"/></StackPanel>
@@ -834,12 +835,12 @@ function Load-Values {
         $items.Add($o)
     }
     #Sizing option (see Get-ALFPlanSizingChoice). Fasttrack, and a plan with no option chosen yet, always load with
-    #the recorded fasttrack values, locked, even if LabValues.json was edited by hand.
-    $read = Read-ALFSizingPresets $SizingPresetsFile
-    $script:SizingPresets = $read.Presets
-    foreach ($warning in $read.Warnings) { Write-Log "WARNING: $warning" }
+    #the recorded fasttrack values, locked, even if LabValues.json was edited by hand. A missing SizingPresets.json is
+    #created from this plan's sizing; without usable Fast Track values the rows keep the plan's values.
+    Update-SizingPresets | Out-Null
     $script:SizingMode = Get-ALFPlanSizingChoice $script:LabData
-    $enforced = if ($script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets.Fasttrack } else { $null }
+    $enforced = if ($script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets['Fasttrack'] } else { $null }
+    if ($script:SizingMode -in '', 'Fasttrack' -and -not $enforced) { Write-Log "WARNING: the Fast Track values can't be used ($($script:SizingPresetProblems['Fasttrack'])). The sizing rows keep this plan's values; fix $SizingPresetsFile or choose another sizing option." }
     $reset = @(Set-ALFSizingModeValues $items $script:SizingMode $enforced)
     Update-SuperHostRows
     $script:SuperHostTypeShown = [string]($items | Where-Object Key -eq 'SuperHostType' | Select-Object -First 1).Value
@@ -932,7 +933,7 @@ function Get-ALFPlanSizingChoice($Plan) {
 #choose on-premises, unless -KeepHostType (the Super Host type was just picked).
 #Returns the changes as 'Label: old -> new'. With -Preview nothing is changed.
 function Set-ALFSizingModeValues($Rows, [string]$Mode, $Preset, [switch]$Preview, [switch]$KeepHostType) {
-    $keys = @((Get-ALFFasttrackSizing).Keys)
+    $keys = @(Get-ALFSizingKeys)
     $hostKeys = @('HostAvailableVcpus', 'HostMemoryGB', 'HostMemoryReserveGB')
     $locked = [string]::IsNullOrWhiteSpace($Mode) -or (Get-ALFSizingMode $Mode) -eq 'Fasttrack'
     $changes = @()
@@ -962,7 +963,7 @@ function Set-ALFSizingModeValues($Rows, [string]$Mode, $Preset, [switch]$Preview
 #is never stuck invalid: the host size must be built in (or Custom) for its vCPU maximum and RAM to be known.
 #Returns '' when the values are usable, otherwise the reason.
 function Test-ALFSizingPreset($Preset) {
-    foreach ($key in (Get-ALFFasttrackSizing).Keys) {
+    foreach ($key in Get-ALFSizingKeys) {
         if ([string]::IsNullOrWhiteSpace([string]$Preset[$key])) { return "$key has no value." }
     }
     $size = [string]$Preset['HostVMSize']
@@ -972,45 +973,51 @@ function Test-ALFSizingPreset($Preset) {
     try {
         Test-ALFHostSizing $size ([string]$Preset['HostAvailableVcpus']) $null | Out-Null
         $values = @{ SizingMode = 'Starter' }
-        foreach ($key in (Get-ALFFasttrackSizing).Keys) { $values[$key] = [string]$Preset[$key] }
+        foreach ($key in Get-ALFSizingKeys) { $values[$key] = [string]$Preset[$key] }
         Test-ALFLabSizing $values $null | Out-Null
     }
     catch { return $_.Exception.Message }
     return ''
 }
 
-#Reads the fasttrack and starter template values. A missing file, option or value uses the built-in lab
-#defaults; values that fail Test-ALFSizingPreset are not used and are reported in Warnings.
+#Reads the fasttrack and starter template values from SizingPresets.json. There are no built-in values: an option
+#is in Presets only when the file has it and it passes Test-ALFSizingPreset; otherwise Problems says why.
+#Missing is true when the file does not exist.
 function Read-ALFSizingPresets([string]$Path) {
     $presets = @{}
-    $warnings = @()
+    $problems = @{}
     $file = $null
-    if ($Path -and (Test-Path -LiteralPath $Path)) {
+    $missing = -not ($Path -and (Test-Path -LiteralPath $Path))
+    $fileProblem = ''
+    if ($missing) { $fileProblem = "$Path was not found" }
+    else {
         try { $file = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
-        catch { $warnings += "$Path could not be read ($($_.Exception.Message)); the built-in sizing values are used." }
+        catch { $fileProblem = "$Path could not be read: $($_.Exception.Message)" }
     }
     foreach ($mode in 'Fasttrack', 'Starter') {
-        $preset = Get-ALFFasttrackSizing
+        if ($fileProblem) { $problems[$mode] = $fileProblem; continue }
         $saved = if ($file -and $file.PSObject.Properties[$mode]) { $file.$mode } else { $null }
-        if ($saved) {
-            $candidate = Get-ALFFasttrackSizing
-            foreach ($key in @($candidate.Keys)) {
-                if ($saved.PSObject.Properties[$key]) { $candidate[$key] = ([string]$saved.$key).Trim() }
-            }
-            $problem = Test-ALFSizingPreset $candidate
-            if ($problem) { $warnings += "The $mode values in $Path are not used: $problem The built-in values are used instead." }
-            else { $preset = $candidate }
-        }
-        $presets[$mode] = $preset
+        if (-not $saved) { $problems[$mode] = "$Path has no $mode values"; continue }
+        $candidate = [ordered]@{}
+        foreach ($key in Get-ALFSizingKeys) { $candidate[$key] = if ($saved.PSObject.Properties[$key]) { ([string]$saved.$key).Trim() } else { '' } }
+        $problem = Test-ALFSizingPreset $candidate
+        if ($problem) { $problems[$mode] = "the $mode values in $Path are not usable: $problem" }
+        else { $presets[$mode] = $candidate }
     }
-    return [pscustomobject]@{ Presets = $presets; Warnings = $warnings }
+    return [pscustomobject]@{ Presets = $presets; Problems = $problems; Missing = $missing }
 }
 
+#Writes the given options ($Presets: Fasttrack and/or Starter) to SizingPresets.json. An option not given keeps
+#what the file already has, even if it is not usable, so saving one never loses the other.
 function Write-ALFSizingPresets([string]$Path, $Presets) {
+    $existing = $null
+    if (Test-Path -LiteralPath $Path) { try { $existing = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { } }
     $doc = [ordered]@{
-        Notes = 'Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size, or Custom (on-premises) to choose an on-premises Super Host. Delete this file to use the built-in values.'
-        Fasttrack = $Presets.Fasttrack
-        Starter = $Presets.Starter
+        Notes = 'Values the Planning Console sizing buttons apply - there are no built-in values. Right-click a button to save the current sizing, or edit here: the buttons read this file again each time they are clicked. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size, or Custom (on-premises) to choose an on-premises Super Host. If this file is missing, the Planning Console creates it from the current plan''s sizing.'
+    }
+    foreach ($mode in 'Fasttrack', 'Starter') {
+        if ($Presets.Contains($mode)) { $doc[$mode] = $Presets[$mode] }
+        elseif ($existing -and $existing.PSObject.Properties[$mode]) { $doc[$mode] = $existing.$mode }
     }
     $json = ($doc | ConvertTo-Json -Depth 4) -replace "(?<!`r)`n", "`r`n"
     [IO.File]::WriteAllText($Path, $json + "`r`n", [Text.UTF8Encoding]::new($true))
@@ -1026,10 +1033,43 @@ function Format-ALFSizingPreset($Preset) {
 #The fasttrack title follows its recorded number of nodes.
 function Get-SizingModeTitle([string]$Mode) {
     switch (Get-ALFSizingMode $Mode) {
-        'Fasttrack' { "$($script:SizingPresets.Fasttrack.NodeCount)-Node Azure Local Fast Track" }
+        'Fasttrack' { if ($script:SizingPresets['Fasttrack']) { "$($script:SizingPresets['Fasttrack'].NodeCount)-Node Azure Local Fast Track" } else { 'Azure Local Fast Track' } }
         'Starter'   { 'Azure Local starter template' }
         'Crazy'     { "Let's get crazy!!" }
     }
+}
+
+#The current plan's sizing as Fast Track/starter values. An on-premises Super Host is recorded as Custom (on-premises):
+#no SKU RAM to match, and applying it chooses on-premises.
+function Get-CurrentSizingPreset {
+    $preset = [ordered]@{}
+    foreach ($key in Get-ALFSizingKeys) { $preset[$key] = ([string]($items | Where-Object Key -eq $key | Select-Object -First 1).Value).Trim() }
+    if (Test-OnPremisesPlan) { $preset['HostVMSize'] = 'Custom (on-premises)' }
+    return $preset
+}
+
+#Reads SizingPresets.json into $script:SizingPresets (usable options) and $script:SizingPresetProblems (why not).
+#A missing file is created from the current plan's sizing, for both options, when that sizing passes the checks.
+function Update-SizingPresets {
+    $read = Read-ALFSizingPresets $SizingPresetsFile
+    if ($read.Missing -and $items.Count) {
+        $current = Get-CurrentSizingPreset
+        $problem = Test-ALFSizingPreset $current
+        if ($problem) { Write-Log "WARNING: $SizingPresetsFile was not found, and this plan's sizing can't be used to create it: $problem" }
+        else {
+            Write-ALFSizingPresets $SizingPresetsFile @{ Fasttrack = $current; Starter = $current }
+            Write-Log "Created $SizingPresetsFile from this plan's sizing (Fast Track and starter template): $(Format-ALFSizingPreset $current). Right-click either button to change them."
+            $read = Read-ALFSizingPresets $SizingPresetsFile
+        }
+    }
+    elseif (-not $read.Missing) {
+        foreach ($mode in $read.Problems.Keys) {
+            if ($script:SizingPresetProblems[$mode] -cne $read.Problems[$mode]) { Write-Log "WARNING: $($read.Problems[$mode])" }
+        }
+    }
+    $script:SizingPresets = $read.Presets
+    $script:SizingPresetProblems = $read.Problems
+    return $read
 }
 
 #Super Host type (section 2): OnPremises greys out the Azure-only rows (Get-ALFAzureHostKeys); their values are kept
@@ -1049,7 +1089,8 @@ function Update-SuperHostType {
     if (-not $type) { return }
     Update-SuperHostRows
     #On-premises unlocks the host vCPUs/RAM/reserve; back on Azure VM, Fast Track (or no option yet) sets and locks them again
-    $enforced = if ([string]$script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets.Fasttrack } else { $null }
+    if ([string]$script:SizingMode -in '', 'Fasttrack') { Update-SizingPresets | Out-Null; Update-SizingModeButtons }
+    $enforced = if ([string]$script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets['Fasttrack'] } else { $null }
     $relocked = @(Set-ALFSizingModeValues $items $script:SizingMode $enforced -KeepHostType)
     if ([string]$type.Value -ne [string]$script:SuperHostTypeShown) {
         $script:SuperHostTypeShown = [string]$type.Value
@@ -1096,15 +1137,30 @@ function Update-SizingModeButtons {
         $buttons[$name].Tag = if (-not $mode) { $null } elseif ($name -eq $mode) { 'Selected' } else { 'Muted' }
     }
     $ui.txtFasttrackTitle.Text = Get-SizingModeTitle 'Fasttrack'
-    $ui.btnModeFasttrack.ToolTip = "Sets these values and locks the sizing rows in sections 2 and 4: $(Format-ALFSizingPreset $script:SizingPresets.Fasttrack).`nRight-click to save the current sizing as the Fast Track values."
-    $ui.btnModeStarter.ToolTip = "Sets these values (asking first if they change yours) and unlocks the sizing rows: $(Format-ALFSizingPreset $script:SizingPresets.Starter). The lab minimums and recommendations apply, and picking a built-in or refreshed Azure size fills in its SuperHost RAM and caps Available vCPUs at its maximum.`nRight-click to save the current sizing as the starter template values."
+    $fastText = if ($script:SizingPresets['Fasttrack']) { Format-ALFSizingPreset $script:SizingPresets['Fasttrack'] } else { "(none usable: $($script:SizingPresetProblems['Fasttrack']))" }
+    $starterText = if ($script:SizingPresets['Starter']) { Format-ALFSizingPreset $script:SizingPresets['Starter'] } else { "(none usable: $($script:SizingPresetProblems['Starter']))" }
+    $ui.btnModeFasttrack.ToolTip = "Sets the values in SizingPresets.json and locks the sizing rows in sections 2 and 4: $fastText.`nThe file is read again when you click.`nRight-click to save the current sizing as the Fast Track values."
+    $ui.btnModeStarter.ToolTip = "Sets the values in SizingPresets.json (asking first if they change yours) and unlocks the sizing rows: $starterText. The lab minimums and recommendations apply, and picking a built-in or refreshed Azure size fills in its SuperHost RAM and caps Available vCPUs at its maximum.`nThe file is read again when you click.`nRight-click to save the current sizing as the starter template values."
 }
 
 function Select-SizingMode([string]$Mode) {
     $ui.grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true) | Out-Null
     $Mode = Get-ALFSizingMode $Mode
+    $preset = $null
+    if ($Mode -in 'Fasttrack', 'Starter') {
+        #Read the file again so edits made since the plan loaded are used
+        Update-SizingPresets | Out-Null
+        Update-SizingModeButtons
+        $preset = $script:SizingPresets[$Mode]
+        if (-not $preset) {
+            $problem = $script:SizingPresetProblems[$Mode]
+            Write-Log "Sizing option not changed: $problem"
+            [System.Windows.MessageBox]::Show("$(Get-SizingModeTitle $Mode) can't be used:`n`n$problem`n`nFix $SizingPresetsFile (right-click the button and choose Open SizingPresets.json, or Save current sizing), then click the button again.",
+                "1. ALF Lab Builder - Planning Console", "OK", "Warning") | Out-Null
+            return
+        }
+    }
     $title = Get-SizingModeTitle $Mode
-    $preset = if ($Mode -in 'Fasttrack', 'Starter') { $script:SizingPresets[$Mode] } else { $null }
     if ($preset) {
         $preview = @(Set-ALFSizingModeValues $items $Mode $preset -Preview)
         if ($preview.Count -and $Mode -eq 'Fasttrack') {
@@ -1138,27 +1194,21 @@ function Select-SizingMode([string]$Mode) {
 }
 
 #Right-click menu of the fasttrack and starter template buttons
-function Save-SizingPreset([string]$Mode, [switch]$BuiltIn) {
+function Save-SizingPreset([string]$Mode) {
     $ui.grid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true) | Out-Null
     $title = Get-SizingModeTitle $Mode
-    $preset = Get-ALFFasttrackSizing
-    if (-not $BuiltIn) {
-        foreach ($key in @($preset.Keys)) { $preset[$key] = ([string]($items | Where-Object Key -eq $key | Select-Object -First 1).Value).Trim() }
-        #An on-premises Super Host is recorded as Custom (on-premises): no SKU RAM to match, and applying it chooses on-premises
-        if (Test-OnPremisesPlan) { $preset['HostVMSize'] = 'Custom (on-premises)' }
-        $problem = Test-ALFSizingPreset $preset
-        if ($problem) {
-            Write-Log "The $title values were not saved: $problem"
-            [System.Windows.MessageBox]::Show("The current sizing can't be saved as the $title values:`n`n$problem", "1. ALF Lab Builder - Planning Console", "OK", "Warning") | Out-Null
-            return
-        }
+    $preset = Get-CurrentSizingPreset
+    $problem = Test-ALFSizingPreset $preset
+    if ($problem) {
+        Write-Log "The $title values were not saved: $problem"
+        [System.Windows.MessageBox]::Show("The current sizing can't be saved as the $title values:`n`n$problem", "1. ALF Lab Builder - Planning Console", "OK", "Warning") | Out-Null
+        return
     }
-    $what = if ($BuiltIn) { 'Set the {0} values back to the built-in values?' -f $title } else { 'Save the current sizing as the {0} values?' -f $title }
-    $answer = [System.Windows.MessageBox]::Show("$what`n`n$(Format-ALFSizingPreset $preset)`n`nThey are saved in $SizingPresetsFile and used by every plan opened with this Planning Console.",
+    $answer = [System.Windows.MessageBox]::Show("Save the current sizing as the $title values?`n`n$(Format-ALFSizingPreset $preset)`n`nThey are saved in $SizingPresetsFile and used by every plan opened with this Planning Console.",
         "1. ALF Lab Builder - Planning Console", "YesNo", "Question")
     if ($answer -ne "Yes") { Write-Log "The $title values were not changed."; return }
-    $script:SizingPresets[$Mode] = $preset
-    Write-ALFSizingPresets $SizingPresetsFile $script:SizingPresets
+    Write-ALFSizingPresets $SizingPresetsFile @{ $Mode = $preset }
+    Update-SizingPresets | Out-Null
     Write-Log "Saved the $(Get-SizingModeTitle $Mode) values in ${SizingPresetsFile}: $(Format-ALFSizingPreset $preset)"
     #A plan on fasttrack, or with no option chosen yet, always has the fasttrack values
     if ($Mode -eq 'Fasttrack' -and [string]$script:SizingMode -in '', 'Fasttrack') {
@@ -1171,10 +1221,15 @@ function Save-SizingPreset([string]$Mode, [switch]$BuiltIn) {
     Update-SizingModeButtons
 }
 
+#A missing file is created from the current plan's sizing (even sizing the checks reject, so it can be edited)
 function Open-SizingPresets {
-    if (-not (Test-Path -LiteralPath $SizingPresetsFile)) { Write-ALFSizingPresets $SizingPresetsFile $script:SizingPresets }
+    if (-not (Test-Path -LiteralPath $SizingPresetsFile)) {
+        $current = Get-CurrentSizingPreset
+        Write-ALFSizingPresets $SizingPresetsFile @{ Fasttrack = $current; Starter = $current }
+        Write-Log "Created $SizingPresetsFile from this plan's sizing."
+    }
     Start-Process notepad.exe "`"$SizingPresetsFile`""
-    Write-Log "Opened $SizingPresetsFile in Notepad. Save it there, then click Reload to use the new values."
+    Write-Log "Opened $SizingPresetsFile in Notepad. Save it there; the Fast Track and starter template buttons read it again when clicked."
 }
 
 function New-SizingPresetMenu([string]$Mode) {
@@ -1182,7 +1237,6 @@ function New-SizingPresetMenu([string]$Mode) {
     $menu = New-Object System.Windows.Controls.ContextMenu
     foreach ($entry in @(
         @{ Header = "Save current sizing as the $label values"; Action = 'Save' },
-        @{ Header = "Reset the $label values to the built-in values"; Action = 'Reset' },
         @{ Header = 'Open SizingPresets.json'; Action = 'Open' })) {
         $item = New-Object System.Windows.Controls.MenuItem
         $item.Header = $entry.Header
@@ -1192,7 +1246,6 @@ function New-SizingPresetMenu([string]$Mode) {
             $mode, $action = ([string]$sender.Tag).Split('|')
             switch ($action) {
                 'Save'  { Save-SizingPreset $mode }
-                'Reset' { Save-SizingPreset $mode -BuiltIn }
                 'Open'  { Open-SizingPresets }
             }
         })
