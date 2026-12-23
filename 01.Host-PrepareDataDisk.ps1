@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 01.Host-PrepareDataDisk.ps1
 # Prepares the lab host:
 #   1. Attempts the optional time-zone change (falls back to Eastern Standard Time if anything fails)

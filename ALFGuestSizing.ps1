@@ -1,9 +1,9 @@
-﻿# Version: ALF Lab Builder 2.2.07
+﻿# Version: ALF Lab Builder 2.2.08
 # Shared planning and creation checks for the four nested guests.
 function Get-ALFGuestSizingFields {
     @(
-        @{ Key='HostMemoryGB'; Label='SuperHost RAM (GB, minimum 96)'; Default='96'; Minimum=96; Detail='Enter the SuperHost RAM available to this lab. Custom (on-premises) uses your manually entered capacity; Azure sizes must match known SKU memory. Actual host capacity is checked before guest creation.' }
-        @{ Key='HostMemoryReserveGB'; Label='Reserve RAM for SuperHost (GB)'; Default='16'; Minimum=1; Detail='RAM kept for the SuperHost OS and Hyper-V, not assigned to guests. Default 16 GB. Guest RAM plus this reserve must fit the host.' }
+        @{ Key='HostMemoryGB'; Label='Super Host RAM (GB)'; Default='96'; Minimum=96; Detail='Enter the SuperHost RAM available to this lab. An on-premises Super Host uses your manually entered capacity; Azure sizes must match known SKU memory. Actual host capacity is checked before guest creation.' }
+        @{ Key='HostMemoryReserveGB'; Label='Reserve RAM for Super Host (GB)'; Default='16'; Minimum=1; Detail='RAM kept for the SuperHost OS and Hyper-V, not assigned to guests. Default 16 GB. Guest RAM plus this reserve must fit the host.' }
         @{ Key='DCVcpus'; Label='DC vCPUs (minimum 2)'; Default='2'; Minimum=2; Detail='Processors for ContosoDC1. Minimum 2. CPU is shared across VMs; this is not a dedicated CPU reservation.' }
         @{ Key='DCMemoryGB'; Label='DC RAM (GB, minimum 2)'; Default='2'; Minimum=2; Detail='Static RAM for ContosoDC1. Minimum 2 GB. Increase if the lab has spare memory.' }
         @{ Key='AdminVcpus'; Label='Admin station vCPUs (minimum 2)'; Default='2'; Minimum=2; Detail='Processors for the planned admin station. Minimum 2. CPU is shared across VMs.' }
@@ -11,6 +11,12 @@ function Get-ALFGuestSizingFields {
         @{ Key='NodeVcpus'; Label='Each Azure Local node vCPUs (min 12)'; Default='12'; Minimum=12; Detail='Processors assigned equally to each node. Minimum 12 per node. The plan budgets the Number of Azure Local nodes above (default 2); Host Console step 9 can change it (2-16) and checks the host for that many before creating VMs.' }
         @{ Key='NodeMemoryGB'; Label='Each Azure Local node RAM (GB, recommended 36)'; Default='36'; Minimum=1; Recommended=36; Detail='Static RAM assigned equally to each node. 36 GB each is recommended. Less is allowed for testing with a warning; below 32 GB is under Microsoft''s documented Azure Local minimum, so deployment and updates may be slow or fail. The plan budgets this value once per node in the Number of Azure Local nodes above (default 2); Host Console step 9 can change it (2-16) and stops before creating VMs if the host RAM cannot hold that many.' }
     )
+}
+
+#Super Host type (Planning Console section 2): OnPremises = an existing Windows Server with Hyper-V, AzureVM = created
+#in Azure by script 00. Plans and sizing presets saved before 2.2.08 mark on-premises with the size Custom (on-premises).
+function Test-ALFOnPremisesHost($Values) {
+    return [string]$Values['SuperHostType'] -eq 'OnPremises' -or [string]$Values['HostVMSize'] -eq 'Custom (on-premises)'
 }
 
 #Sizing options, chosen with the three buttons at the top of the Planning Console:
@@ -39,7 +45,7 @@ function Get-ALFFasttrackSizing {
 function Get-ALFNodeCountRow([string]$Group) {
     [pscustomobject]@{
         Key='NodeCount'; Group=$Group; Label='Number of Azure Local nodes (2-16)'; Value='2'
-        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2207Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
+        Description='How many Azure Local node VMs the lab plans for (2 to 16, default 2). The SuperHost RAM and vCPU budget counts each node''s RAM and vCPUs this many times, so memory is planned before the SuperHost is built. Names after NodeName2 are suggested by continuing the numbering (for example AzL2208Node3), and the node IP range must hold one address per node. Host Console step 9 starts with this many nodes and can still change it.'
         Example='2'; Pattern='^([2-9]|1[0-6])$'
         Hint='2 to 16. Budgets node RAM/vCPU on the SuperHost; Host Console step 9 can still change it.'
         UsedIn='ALFGuestSizing.ps1, 00, 04dc, 04adm, 10, 11, ALFHostConsole.ps1'
@@ -114,7 +120,7 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
     $crazy = (Get-ALFSizingMode ([string]$Values['SizingMode'])) -eq 'Crazy'
     $numbers = @{}
     #12 is the floor (a node needs 12 vCPUs); 20 is recommended, and 12-19 only warns. Crazy drops every minimum to 1.
-    $fields = @(@{Key='HostAvailableVcpus'; Label='SuperHost available vCPUs'; Minimum=12}) + @(Get-ALFGuestSizingFields)
+    $fields = @(@{Key='HostAvailableVcpus'; Label='Super Host available CPUs (or vCPUS)'; Minimum=12}) + @(Get-ALFGuestSizingFields)
     foreach ($field in $fields) {
         $text = [string]$Values[$field.Key]
         $number = 0
@@ -126,12 +132,14 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
         }
         $numbers[$field.Key] = $number
     }
-    $onPremises = $Values['HostVMSize'] -eq 'Custom (on-premises)'
+    $onPremises = Test-ALFOnPremisesHost $Values
     if ($onPremises) { $Sku = $null }
     if ($Sku -and $Sku.name -cne $Values['HostVMSize']) { throw 'SKU metadata does not match the planned SuperHost size.' }
     $memoryText = if ($Sku) { [string]($Sku.capabilities | Where-Object name -eq 'MemoryGB' | Select-Object -First 1).value } else { '' }
     [decimal]$knownMemory = 0
-    if ($memoryText) {
+    #An on-premises Super Host has no SKU RAM to match (the greyed-out Azure size is kept only for switching back)
+    if ($onPremises) { $knownMemory = 0 }
+    elseif ($memoryText) {
         if (-not [decimal]::TryParse($memoryText, [Globalization.NumberStyles]::Number, [Globalization.CultureInfo]::InvariantCulture, [ref]$knownMemory) -or $knownMemory -le 0) {
             throw 'Azure returned invalid RAM metadata for the selected SKU.'
         }
@@ -183,7 +191,7 @@ function Test-ALFLabSizing($Values, $Sku, [int]$NodeCount = 2) {
 
 function Get-ALFPlannedGuestSizing {
     $values = @{
-        HostVMSize='{{HostVMSize}}'; HostAvailableVcpus='{{HostAvailableVcpus}}'
+        HostVMSize='{{HostVMSize}}'; HostAvailableVcpus='{{HostAvailableVcpus}}'; SuperHostType='{{SuperHostType}}'
         HostMemoryGB='{{HostMemoryGB}}'; HostMemoryReserveGB='{{HostMemoryReserveGB}}'
         DCVcpus='{{DCVcpus}}'; DCMemoryGB='{{DCMemoryGB}}'
         AdminVcpus='{{AdminVcpus}}'; AdminMemoryGB='{{AdminMemoryGB}}'

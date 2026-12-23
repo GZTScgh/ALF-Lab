@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,7 +23,7 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.2.07"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.2.08"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
@@ -56,6 +56,7 @@ public class LabValue : INotifyPropertyChanged {
     private string _value;
     private string _status;
     private bool _locked;
+    private bool _notApplicable;
     public System.Collections.ObjectModel.ObservableCollection<string> Choices { get; set; }
     public string Key { get; set; }
     public string Group { get; set; }
@@ -72,11 +73,17 @@ public class LabValue : INotifyPropertyChanged {
     public bool Private { get; set; }
     public string Phase { get; set; }
     public string Token { get { return Type == "reminder" ? "(reminder - not used in scripts)" : Type == "info" ? "(built-in - not used in scripts)" : Type == "portal" ? "(Azure portal wizard)" : Type == "command" ? "(double-click to create the file)" : Type == "cli" ? "(Azure CLI - double-click to copy)" : "{{" + Key + "}}"; } }
-    public string Value  { get { return _value; }  set { _value = value;  Notify("Value"); } }
+    public string Value  { get { return _value; }  set { _value = value;  Notify("Value"); Notify("IsOnPremises"); Notify("IsAzureVm"); } }
     public string Status { get { return _status; } set { _status = value; Notify("Status"); } }
     //Locked by the fasttrack sizing option; Editable is its opposite, for XAML bindings.
-    public bool Locked   { get { return _locked; } set { _locked = value; Notify("Locked"); Notify("Editable"); } }
+    public bool Locked   { get { return _locked; } set { _locked = value; Notify("Locked"); Notify("Editable"); Notify("Usable"); } }
     public bool Editable { get { return !_locked; } }
+    //An Azure-only Super Host row while the Super Host type is on-premises: greyed out and not edited.
+    public bool NotApplicable { get { return _notApplicable; } set { _notApplicable = value; Notify("NotApplicable"); Notify("Usable"); } }
+    public bool Usable   { get { return !_locked && !_notApplicable; } }
+    //The two Super Host type option buttons (SuperHostType row)
+    public bool IsOnPremises { get { return _value == "OnPremises"; } set { if (value) Value = "OnPremises"; } }
+    public bool IsAzureVm    { get { return _value != "OnPremises"; } set { if (value) Value = "AzureVM"; } }
     public event PropertyChangedEventHandler PropertyChanged;
     private void Notify(string name) {
         PropertyChangedEventHandler h = PropertyChanged;
@@ -208,9 +215,6 @@ public class LabValue : INotifyPropertyChanged {
           </Button>
         </StackPanel>
       </Grid>
-      <Border Background="#EAF3FB" CornerRadius="4" Padding="10,6" Margin="0,8,0,0">
-        <TextBlock Name="txtSizingSummary" TextWrapping="Wrap" Text="Plan the Super Host in section 2 and the lab VMs' CPU/RAM in section 4."/>
-      </Border>
     </StackPanel>
 
     <!-- Bottom: folders, buttons, log -->
@@ -244,7 +248,9 @@ public class LabValue : INotifyPropertyChanged {
         <Button Name="btnAzRG"     Content="1. Create resource groups" Width="215" Margin="0,0,8,0"/>
         <Button Name="btnAzRoles"  Content="2. Assign roles on RG"     Width="195" Margin="0,0,8,0"/>
         <Button Name="btnAzPolicy" Content="3. Review Azure Policy"    Width="195" Margin="0,0,8,0"/>
-        <Button Name="btnAzAll"    Content="All 3"                     Width="80"/>
+        <Button Name="btnAzProviders" Content="4. Register providers" Width="195" Margin="0,0,8,0"
+                ToolTip="Registers the Azure resource providers Azure Local needs. Needed once per subscription; already-registered providers are skipped."/>
+        <Button Name="btnAzAll"    Content="All 4"                     Width="80"/>
       </StackPanel>
 
       <TextBox Grid.Row="4" Grid.ColumnSpan="3" Name="txtLog" IsReadOnly="True" FontFamily="Consolas" FontSize="14"
@@ -260,6 +266,12 @@ public class LabValue : INotifyPropertyChanged {
       <DataGrid Grid.Column="0" Name="grid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                 CanUserSortColumns="False" HeadersVisibility="Column" SelectionMode="Single" GridLinesVisibility="Horizontal"
                 RowHeight="30">
+        <!-- Azure-only Super Host rows are greyed out while the Super Host type is on-premises -->
+        <DataGrid.RowStyle>
+          <Style TargetType="DataGridRow"><Style.Triggers>
+            <DataTrigger Binding="{Binding NotApplicable}" Value="True"><Setter Property="Foreground" Value="#A0A0A0"/></DataTrigger>
+          </Style.Triggers></Style>
+        </DataGrid.RowStyle>
         <DataGrid.GroupStyle>
           <GroupStyle>
             <GroupStyle.HeaderTemplate>
@@ -295,6 +307,73 @@ public class LabValue : INotifyPropertyChanged {
                 </Border>
               </DataTemplate>
             </GroupStyle.HeaderTemplate>
+            <!-- Each section: its header, its rows, and after section 4 the Super Host sizing summary with a stacked bar per
+                 resource (RAM, vCPUs). The chart data is Window.Tag, rebuilt by Update-SizingChart on every sizing change. -->
+            <GroupStyle.ContainerStyle>
+              <Style TargetType="GroupItem">
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="GroupItem">
+                      <StackPanel>
+                        <ContentPresenter/>
+                        <ItemsPresenter/>
+                        <ContentControl Focusable="False" Content="{Binding Tag, RelativeSource={RelativeSource AncestorType=Window}}">
+                          <ContentControl.Style>
+                            <Style TargetType="ContentControl">
+                              <Setter Property="Visibility" Value="Collapsed"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding Name}" Value="4. Lab VMs - domain controller, admin station and Azure Local nodes"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ContentControl.Style>
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate>
+                              <Border Name="sizingChart" Background="#EAF3FB" CornerRadius="4" Padding="10,6" Margin="0,8,0,2">
+                                <StackPanel>
+                                  <TextBlock Text="{Binding Text}" Foreground="{Binding Color}" TextWrapping="Wrap"/>
+                                  <ItemsControl ItemsSource="{Binding Bars}" Focusable="False" Margin="0,4,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                      <DataTemplate>
+                                        <DockPanel Margin="0,4,0,0">
+                                          <TextBlock DockPanel.Dock="Left" Width="80" Text="{Binding Label}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                          <Grid DockPanel.Dock="Left" Width="{Binding TrackWidth}" Height="20" VerticalAlignment="Center">
+                                            <Border Background="#FFFFFF" BorderBrush="#B0B0B0" BorderThickness="1"/>
+                                            <ItemsControl ItemsSource="{Binding Segments}" Focusable="False">
+                                              <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                              <ItemsControl.ItemTemplate><DataTemplate><Border Width="{Binding Width}" Height="20" Background="{Binding Color}" ToolTip="{Binding Tip}"/></DataTemplate></ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Canvas>
+                                              <Border Canvas.Left="{Binding MarkerX}" Width="{Binding OverWidth}" Height="20" Background="{Binding OverColor}" Visibility="{Binding MarkerVisibility}" ToolTip="{Binding OverTip}"/>
+                                              <Border Canvas.Left="{Binding MarkerX}" Canvas.Top="-3" Width="2" Height="26" Background="#202020" Visibility="{Binding MarkerVisibility}"/>
+                                            </Canvas>
+                                          </Grid>
+                                          <TextBlock Text="{Binding Detail}" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
+                                      </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                  </ItemsControl>
+                                  <ItemsControl ItemsSource="{Binding Legend}" Focusable="False" Margin="80,6,0,0">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                      <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,16,2">
+                                          <Border Width="12" Height="12" Background="{Binding Color}" BorderBrush="#B0B0B0" BorderThickness="1" VerticalAlignment="Center"/>
+                                          <TextBlock Text="{Binding Text}" FontSize="13" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                      </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                  </ItemsControl>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                      </StackPanel>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </GroupStyle.ContainerStyle>
           </GroupStyle>
         </DataGrid.GroupStyle>
         <DataGrid.Columns>
@@ -306,6 +385,8 @@ public class LabValue : INotifyPropertyChanged {
                   <TextBlock Text="{Binding Value}" VerticalAlignment="Center">
                     <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
                       <DataTrigger Binding="{Binding Locked}" Value="True"><Setter Property="Foreground" Value="#707070"/></DataTrigger>
+                      <DataTrigger Binding="{Binding NotApplicable}" Value="True"><Setter Property="Foreground" Value="#A0A0A0"/></DataTrigger>
+                      <DataTrigger Binding="{Binding Key}" Value="SuperHostType"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="HostVMSize"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="AzureLocalImageRelease"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                       <DataTrigger Binding="{Binding Key}" Value="NodeCount"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -333,7 +414,16 @@ public class LabValue : INotifyPropertyChanged {
                       <DataTrigger Binding="{Binding}" Value=""><Setter Property="Text" Value="(blank - pick on each node)"/><Setter Property="FontStyle" Value="Italic"/></DataTrigger>
                     </Style.Triggers></Style></TextBlock.Style></TextBlock></DataTemplate></ComboBox.ItemTemplate>
                   </ComboBox>
-                  <DockPanel IsEnabled="{Binding Editable}">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
+                      <DataTrigger Binding="{Binding Key}" Value="SuperHostType"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                    </Style.Triggers></Style></StackPanel.Style>
+                    <RadioButton Name="rbHostOnPremises" Content="On-premises Windows Server with Hyper-V" IsChecked="{Binding IsOnPremises, Mode=TwoWay}" VerticalContentAlignment="Center" Margin="0,0,18,0"
+                                 ToolTip="An existing server: enter its vCPUs and RAM for this lab. The Azure-only rows are greyed out and script 00 is skipped."/>
+                    <RadioButton Name="rbHostAzureVm" Content="Azure VM" IsChecked="{Binding IsAzureVm, Mode=TwoWay}" VerticalContentAlignment="Center"
+                                 ToolTip="Created in Azure by script 00 or the Azure CLI rows, with the Host VM size (SKU) below."/>
+                  </StackPanel>
+                  <DockPanel IsEnabled="{Binding Usable}">
                     <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
                       <DataTrigger Binding="{Binding Key}" Value="HostVMSize"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
                     </Style.Triggers></Style></DockPanel.Style>
@@ -708,6 +798,7 @@ function Load-Values {
     Initialize-ALFDomainPlan $script:LabData
     Initialize-ALFImagePlan $script:LabData
     Initialize-ALFPlanSections $script:LabData
+    Initialize-ALFSuperHostPlan $script:LabData
     $identifier = [string]$script:LabData.ClusterIdentifier
     if (-not $identifier) {
         $cluster = $script:LabData.Values | Where-Object Key -eq 'ClusterName' | Select-Object -First 1
@@ -750,6 +841,8 @@ function Load-Values {
     $script:SizingMode = Get-ALFPlanSizingChoice $script:LabData
     $enforced = if ($script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets.Fasttrack } else { $null }
     $reset = @(Set-ALFSizingModeValues $items $script:SizingMode $enforced)
+    Update-SuperHostRows
+    $script:SuperHostTypeShown = [string]($items | Where-Object Key -eq 'SuperHostType' | Select-Object -First 1).Value
     if (-not $script:SizingMode) { Write-Log "Choose a sizing option with the three buttons at the top. Until you do, the $(Get-SizingModeTitle 'Fasttrack') values are filled in and locked." }
     elseif ($reset.Count) { Write-Log "$(Get-SizingModeTitle 'Fasttrack'): sizing reset to its recorded values ($($reset -join '; '))." }
     Update-SizingModeButtons
@@ -797,6 +890,7 @@ function Save-Values {
     Initialize-ALFDomainPlan $disk
     Initialize-ALFImagePlan $disk
     Initialize-ALFPlanSections $disk
+    Initialize-ALFSuperHostPlan $disk
     foreach ($v in @($disk.Values)) {
         if ($onScreen.ContainsKey($v.Key)) { $v.Value = $onScreen[$v.Key] }
         $row = $items | Where-Object Key -eq $v.Key | Select-Object -First 1
@@ -833,18 +927,33 @@ function Get-ALFPlanSizingChoice($Plan) {
 
 #Sizing options. Applies the option's recorded values to the sizing rows ($Preset; none for Let's get crazy!!,
 #or when only the locks should change) and locks the rows for Fasttrack, and while no option is chosen ('').
+#An on-premises Super Host's vCPUs, RAM and reserve are the server's: they are never locked, and values recorded
+#for an Azure VM don't overwrite them. Values recorded for an on-premises host (HostVMSize Custom (on-premises))
+#choose on-premises, unless -KeepHostType (the Super Host type was just picked).
 #Returns the changes as 'Label: old -> new'. With -Preview nothing is changed.
-function Set-ALFSizingModeValues($Rows, [string]$Mode, $Preset, [switch]$Preview) {
+function Set-ALFSizingModeValues($Rows, [string]$Mode, $Preset, [switch]$Preview, [switch]$KeepHostType) {
     $keys = @((Get-ALFFasttrackSizing).Keys)
+    $hostKeys = @('HostAvailableVcpus', 'HostMemoryGB', 'HostMemoryReserveGB')
     $locked = [string]::IsNullOrWhiteSpace($Mode) -or (Get-ALFSizingMode $Mode) -eq 'Fasttrack'
     $changes = @()
+    $type = @($Rows | Where-Object Key -eq 'SuperHostType') | Select-Object -First 1
+    $presetOnPremises = $Preset -and [string]$Preset['HostVMSize'] -eq 'Custom (on-premises)'
+    $planOnPremises = $type -and [string]$type.Value -eq 'OnPremises'
+    if ($presetOnPremises -and $type -and -not $planOnPremises -and -not $KeepHostType) {
+        $changes += "$($type.Label): $($type.Value) -> OnPremises"
+        if (-not $Preview) { $type.Value = 'OnPremises' }
+        $planOnPremises = $true
+    }
     foreach ($row in @($Rows)) {
         if ($row.Key -notin $keys) { continue }
-        if ($Preset -and [string]$row.Value -cne [string]$Preset[$row.Key]) {
+        $hostRow = $row.Key -in $hostKeys
+        #Custom (on-premises) is not an Azure size; the plan keeps its (greyed-out) SKU. Host values only fit the same host type.
+        $apply = $Preset -and -not ($row.Key -eq 'HostVMSize' -and $presetOnPremises) -and -not ($hostRow -and $planOnPremises -ne $presetOnPremises)
+        if ($apply -and [string]$row.Value -cne [string]$Preset[$row.Key]) {
             $changes += "$($row.Label): $($row.Value) -> $($Preset[$row.Key])"
             if (-not $Preview) { $row.Value = [string]$Preset[$row.Key] }
         }
-        if (-not $Preview) { $row.Locked = $locked }
+        if (-not $Preview) { $row.Locked = $locked -and -not ($hostRow -and ($planOnPremises -or $presetOnPremises)) }
     }
     return $changes
 }
@@ -858,7 +967,7 @@ function Test-ALFSizingPreset($Preset) {
     }
     $size = [string]$Preset['HostVMSize']
     if ($size -ne 'Custom (on-premises)' -and -not (Get-ALFKnownHostSize $size)) {
-        return "$size is not a built-in size. Use Standard_D48als_v7, another built-in size or Custom (on-premises), so the values work without signing in to Azure."
+        return "$size is not a built-in size. Use Standard_D48als_v7, another built-in size or Custom (on-premises) (an on-premises Super Host), so the values work without signing in to Azure."
     }
     try {
         Test-ALFHostSizing $size ([string]$Preset['HostAvailableVcpus']) $null | Out-Null
@@ -899,7 +1008,7 @@ function Read-ALFSizingPresets([string]$Path) {
 
 function Write-ALFSizingPresets([string]$Path, $Presets) {
     $doc = [ordered]@{
-        Notes = 'Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size or Custom (on-premises). Delete this file to use the built-in values.'
+        Notes = 'Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size, or Custom (on-premises) to choose an on-premises Super Host. Delete this file to use the built-in values.'
         Fasttrack = $Presets.Fasttrack
         Starter = $Presets.Starter
     }
@@ -908,7 +1017,8 @@ function Write-ALFSizingPresets([string]$Path, $Presets) {
 }
 
 function Format-ALFSizingPreset($Preset) {
-    "$($Preset.HostVMSize), $($Preset.HostAvailableVcpus) vCPUs, $($Preset.HostMemoryGB) GB RAM ($($Preset.HostMemoryReserveGB) GB reserved); " +
+    $hostSize = if ([string]$Preset.HostVMSize -eq 'Custom (on-premises)') { 'On-premises Super Host' } else { $Preset.HostVMSize }
+    "$hostSize, $($Preset.HostAvailableVcpus) vCPUs, $($Preset.HostMemoryGB) GB RAM ($($Preset.HostMemoryReserveGB) GB reserved); " +
     "DC $($Preset.DCVcpus) vCPUs/$($Preset.DCMemoryGB) GB; admin station $($Preset.AdminVcpus) vCPUs/$($Preset.AdminMemoryGB) GB; " +
     "$($Preset.NodeCount) nodes at $($Preset.NodeVcpus) vCPUs/$($Preset.NodeMemoryGB) GB each"
 }
@@ -922,10 +1032,42 @@ function Get-SizingModeTitle([string]$Mode) {
     }
 }
 
+#Super Host type (section 2): OnPremises greys out the Azure-only rows (Get-ALFAzureHostKeys); their values are kept
+function Test-OnPremisesPlan {
+    return [string](@($items | Where-Object Key -eq 'SuperHostType') | Select-Object -First 1).Value -eq 'OnPremises'
+}
+
+function Update-SuperHostRows {
+    $onPremises = Test-OnPremisesPlan
+    $keys = @(Get-ALFAzureHostKeys)
+    foreach ($i in $items) { if ($i.Key -in $keys) { $i.NotApplicable = $onPremises } }
+}
+
+#A Super Host type option button was clicked (or set when the plan loaded)
+function Update-SuperHostType {
+    $type = @($items | Where-Object Key -eq 'SuperHostType') | Select-Object -First 1
+    if (-not $type) { return }
+    Update-SuperHostRows
+    #On-premises unlocks the host vCPUs/RAM/reserve; back on Azure VM, Fast Track (or no option yet) sets and locks them again
+    $enforced = if ([string]$script:SizingMode -in '', 'Fasttrack') { $script:SizingPresets.Fasttrack } else { $null }
+    $relocked = @(Set-ALFSizingModeValues $items $script:SizingMode $enforced -KeepHostType)
+    if ([string]$type.Value -ne [string]$script:SuperHostTypeShown) {
+        $script:SuperHostTypeShown = [string]$type.Value
+        if ($type.Value -eq 'OnPremises') { Write-Log 'Super Host type: On-premises Windows Server with Hyper-V. Type in its vCPUs, RAM and reserve for this lab (they are not locked by the sizing options); the Azure-only rows are greyed out (their values are kept) and script 00 is skipped.' }
+        else { Write-Log 'Super Host type: Azure VM. Pick the Host VM size (SKU); script 00 or the Azure CLI rows create the Super Host.' }
+        foreach ($change in $relocked) { Write-Log "  $change" }
+    }
+    Set-GuidedHostSize
+    Update-Commands
+    Test-Values -Quiet | Out-Null
+    Update-Details
+}
+
 #Azure Local starter template: picking a built-in or refreshed Azure size fills in its RAM and caps
 #Available vCPUs at its maximum, so the plan matches the SKU without retyping.
 function Set-GuidedHostSize {
     if ((Get-ALFSizingMode $script:SizingMode) -ne 'Starter') { return }
+    if (Test-OnPremisesPlan) { return }
     $size   = $items | Where-Object Key -eq 'HostVMSize' | Select-Object -First 1
     $memory = $items | Where-Object Key -eq 'HostMemoryGB' | Select-Object -First 1
     $cpus   = $items | Where-Object Key -eq 'HostAvailableVcpus' | Select-Object -First 1
@@ -987,6 +1129,7 @@ function Select-SizingMode([string]$Mode) {
         'Crazy'     { Write-Log "Sizing option: $title No lab minimums, recommendations or SKU RAM match, here and in scripts 00, 04dc, 04adm and 10. Guests must still fit the SuperHost RAM and vCPUs." }
     }
     foreach ($change in $changes) { Write-Log "  $change" }
+    Update-SuperHostRows
     if ($Mode -eq 'Starter') { Set-GuidedHostSize }
     Update-HostSizingStatus | Out-Null
     Update-LabSizingStatus | Out-Null
@@ -1001,6 +1144,8 @@ function Save-SizingPreset([string]$Mode, [switch]$BuiltIn) {
     $preset = Get-ALFFasttrackSizing
     if (-not $BuiltIn) {
         foreach ($key in @($preset.Keys)) { $preset[$key] = ([string]($items | Where-Object Key -eq $key | Select-Object -First 1).Value).Trim() }
+        #An on-premises Super Host is recorded as Custom (on-premises): no SKU RAM to match, and applying it chooses on-premises
+        if (Test-OnPremisesPlan) { $preset['HostVMSize'] = 'Custom (on-premises)' }
         $problem = Test-ALFSizingPreset $preset
         if ($problem) {
             Write-Log "The $title values were not saved: $problem"
@@ -1018,6 +1163,7 @@ function Save-SizingPreset([string]$Mode, [switch]$BuiltIn) {
     #A plan on fasttrack, or with no option chosen yet, always has the fasttrack values
     if ($Mode -eq 'Fasttrack' -and [string]$script:SizingMode -in '', 'Fasttrack') {
         foreach ($change in @(Set-ALFSizingModeValues $items 'Fasttrack' $preset)) { Write-Log "  $change" }
+        Update-SuperHostRows
         Update-HostSizingStatus | Out-Null
         Update-LabSizingStatus | Out-Null
         Update-Commands
@@ -1089,14 +1235,17 @@ function Update-HostSizingStatus {
     $subscription = ($items | Where-Object Key -eq 'SubscriptionId').Value
     $region = ($items | Where-Object Key -eq 'ArcRegion').Value
     $sku = if ($script:HostSkuContext -ceq "$subscription|$region") { $script:HostSkus | Where-Object name -ceq $size.Value | Select-Object -First 1 } else { $null }
+    #On-premises: the Azure size is greyed out and the vCPUs are the server's, with no SKU maximum
+    $onPremises = (Test-OnPremisesPlan) -or $size.Value -eq 'Custom (on-premises)'
     try {
-        $maximum = Test-ALFHostSizing $size.Value $count.Value $sku
-        if ($size.Value -eq 'Custom (on-premises)') {
-            $size.Status = 'On-premises'
+        if ($onPremises) {
+            Test-ALFHostSizing 'Custom (on-premises)' $count.Value $null | Out-Null
+            $size.Status = 'Not applicable'
             $count.Status = "$($count.Value) entered"
             $count.Hint = 'Manually entered logical processors available to this lab on an existing on-premises Windows/Hyper-V host. No Azure SKU maximum applies. Actual host capacity is checked before guest creation.'
             return $true
         }
+        $maximum = Test-ALFHostSizing $size.Value $count.Value $sku
         $warning = Get-ALFHostSizingWarning $size.Value $count.Value $sku
         $size.Status = if ($warning) { 'Check Azure' } else { 'Azure listed' }
         $count.Status = "$($count.Value) / $maximum max"
@@ -1146,18 +1295,81 @@ function Update-LabSizingStatus {
         $budget = Test-ALFLabSizing $map $sku
         $script:LabSizingWarning = $budget.Warning
         $choose = if (-not $script:SizingMode) { 'Choose a sizing option above (the Fast Track values are shown until you do). ' } else { '' }
-        $ui.txtSizingSummary.Text = "$choose$($budget.NodeCount) nodes: $($budget.GuestMemoryGB) / $($budget.AllocatableMemoryGB) GB guest RAM; $($budget.RemainingHostMemoryGB) GB remains for SuperHost ($($budget.HostReserveGB) GB reserved). $($budget.GuestVcpus) guest vCPUs / $($budget.HostVcpus) host vCPUs. $($budget.Warning)"
-        $ui.txtSizingSummary.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($(if ($budget.Warning) { '#8A6100' } else { '#107C10' }))
+        $script:SizingSummaryText = "$choose$($budget.NodeCount) nodes: $($budget.GuestMemoryGB) / $($budget.AllocatableMemoryGB) GB guest RAM; $($budget.RemainingHostMemoryGB) GB remains for SuperHost ($($budget.HostReserveGB) GB reserved). $($budget.GuestVcpus) guest vCPUs / $($budget.HostVcpus) host vCPUs. $($budget.Warning)"
+        $script:SizingSummaryColor = if ($budget.Warning) { '#8A6100' } else { '#107C10' }
+        Update-SizingChart $map
         return $true
     }
     catch {
         $fieldKey = $_.Exception.Data['Field']
         $row = $items | Where-Object Key -eq $fieldKey | Select-Object -First 1
         if ($row) { $row.Status = 'Invalid sizing'; $row.Hint = $_.Exception.Message }
-        $ui.txtSizingSummary.Text = 'INVALID LAB SIZING: ' + $_.Exception.Message
-        $ui.txtSizingSummary.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#A4262C')
+        $script:SizingSummaryText = 'INVALID LAB SIZING: ' + $_.Exception.Message
+        $script:SizingSummaryColor = '#A4262C'
+        Update-SizingChart $map
         return $false
     }
+}
+
+#The Super Host sizing chart after section 4: the summary line, then a stacked bar each for RAM and vCPUs with a
+#segment per VM type (DC, admin station, all nodes; RAM also the SuperHost reserve). The white rest of a bar is free.
+#When the VMs need more than the SuperHost has, the bar is scaled to the need and a marker shows the SuperHost's
+#capacity, with the part past it tinted (red for RAM - guest creation stops; amber for vCPUs - they are shared).
+#Unreadable numbers count as 0, so an invalid plan still shows what is assigned.
+function Get-ALFSizingChart($Values, [string]$Text, [string]$Color, [double]$TrackWidth = 560) {
+    $n = @{}
+    foreach ($key in 'HostAvailableVcpus', 'HostMemoryGB', 'HostMemoryReserveGB', 'DCVcpus', 'DCMemoryGB', 'AdminVcpus', 'AdminMemoryGB', 'NodeVcpus', 'NodeMemoryGB', 'NodeCount') {
+        $number = 0
+        $n[$key] = if ([int]::TryParse(([string]$Values[$key]).Trim(), [ref]$number) -and $number -gt 0) { $number } else { 0 }
+    }
+    $nodes = if ($n.NodeCount -ge 2 -and $n.NodeCount -le 16) { $n.NodeCount } else { 2 }
+    $colors = @{ DC = '#2B88D8'; Admin = '#8764B8'; Nodes = '#038387'; Reserve = '#8A8886' }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    function New-ALFChartBar([string]$Label, [int]$Capacity, $Parts, [string]$Detail, [string]$OverColor, [string]$OverTip) {
+        $used = 0; foreach ($part in $Parts) { $used += $part.Value }
+        $scale = [double][math]::Max([math]::Max($Capacity, $used), 1)
+        $over = $used -gt $Capacity -and $Capacity -gt 0
+        $markerX = if ($over) { [math]::Round($Capacity / $scale * $TrackWidth, 1) } else { 0 }
+        [pscustomobject]@{
+            Label = $Label; Detail = $Detail; TrackWidth = $TrackWidth
+            Segments = @($Parts | Where-Object { $_.Value -gt 0 } | ForEach-Object { [pscustomobject]@{ Width = [math]::Round($_.Value / $scale * $TrackWidth, 1); Color = $_.Color; Tip = $_.Tip } })
+            MarkerX = $markerX; OverWidth = $(if ($over) { $TrackWidth - $markerX } else { 0 }); OverColor = $OverColor; OverTip = $OverTip
+            MarkerVisibility = $(if ($over) { 'Visible' } else { 'Collapsed' })
+        }
+    }
+    $guestRam = $n.DCMemoryGB + $n.AdminMemoryGB + $nodes * $n.NodeMemoryGB
+    $neededRam = $guestRam + $n.HostMemoryReserveGB
+    $ramDetail = if ($neededRam -gt $n.HostMemoryGB) { "$neededRam GB needed of $($n.HostMemoryGB) GB - $($neededRam - $n.HostMemoryGB) GB over" }
+                 else { "$guestRam GB to VMs + $($n.HostMemoryReserveGB) GB reserve of $($n.HostMemoryGB) GB; $($n.HostMemoryGB - $neededRam) GB free" }
+    $ram = New-ALFChartBar 'RAM (GB)' $n.HostMemoryGB @(
+        @{ Value = $n.DCMemoryGB; Color = $colors.DC; Tip = "Domain controller: $($n.DCMemoryGB) GB" }
+        @{ Value = $n.AdminMemoryGB; Color = $colors.Admin; Tip = "Admin station: $($n.AdminMemoryGB) GB" }
+        @{ Value = $nodes * $n.NodeMemoryGB; Color = $colors.Nodes; Tip = "Azure Local nodes: $nodes x $($n.NodeMemoryGB) GB" }
+        @{ Value = $n.HostMemoryReserveGB; Color = $colors.Reserve; Tip = "SuperHost reserve: $($n.HostMemoryReserveGB) GB" }
+    ) $ramDetail '#80D13438' 'More RAM than the SuperHost has - guest creation stops until it fits.'
+    $guestCpus = $n.DCVcpus + $n.AdminVcpus + $nodes * $n.NodeVcpus
+    $cpuDetail = if ($guestCpus -gt $n.HostAvailableVcpus -and $n.HostAvailableVcpus -gt 0) { "$guestCpus vCPUs assigned to $($n.HostAvailableVcpus) host vCPUs - shared ($(([math]::Round($guestCpus / $n.HostAvailableVcpus, 1)).ToString($culture))x)" }
+                 else { "$guestCpus of $($n.HostAvailableVcpus) vCPUs assigned; $([math]::Max($n.HostAvailableVcpus - $guestCpus, 0)) free" }
+    $cpu = New-ALFChartBar 'vCPUs' $n.HostAvailableVcpus @(
+        @{ Value = $n.DCVcpus; Color = $colors.DC; Tip = "Domain controller: $($n.DCVcpus) vCPUs" }
+        @{ Value = $n.AdminVcpus; Color = $colors.Admin; Tip = "Admin station: $($n.AdminVcpus) vCPUs" }
+        @{ Value = $nodes * $n.NodeVcpus; Color = $colors.Nodes; Tip = "Azure Local nodes: $nodes x $($n.NodeVcpus) vCPUs" }
+    ) $cpuDetail '#80FFB900' 'More vCPUs than the SuperHost has - the VMs share them (overcommit).'
+    [pscustomobject]@{
+        Text = $Text; Color = $Color; Bars = @($ram, $cpu)
+        Legend = @(
+            [pscustomobject]@{ Color = $colors.DC; Text = "Domain controller: $($n.DCMemoryGB) GB, $($n.DCVcpus) vCPUs" }
+            [pscustomobject]@{ Color = $colors.Admin; Text = "Admin station: $($n.AdminMemoryGB) GB, $($n.AdminVcpus) vCPUs" }
+            [pscustomobject]@{ Color = $colors.Nodes; Text = "Azure Local nodes: $nodes x $($n.NodeMemoryGB) GB, $nodes x $($n.NodeVcpus) vCPUs" }
+            [pscustomobject]@{ Color = $colors.Reserve; Text = "SuperHost reserve: $($n.HostMemoryReserveGB) GB" }
+            [pscustomobject]@{ Color = '#FFFFFF'; Text = 'Free' }
+        )
+    }
+}
+
+function Update-SizingChart($Values) {
+    $script:SizingChart = Get-ALFSizingChart $Values $script:SizingSummaryText $script:SizingSummaryColor
+    if ($window) { $window.Tag = $script:SizingChart }
 }
 
 function Write-LabSizingWarning {
@@ -1184,15 +1396,15 @@ function Update-Commands {
     #Shows where the filled-in file will be created, and the filled-in text in the help panel.
     #One-line Azure CLI rows: the command, filled in, shown right in the table
     foreach ($i in $items | Where-Object Type -eq "cli") {
-        if ($i.Key -eq 'CliCreateHostVM' -and ($items | Where-Object Key -eq 'HostVMSize').Value -eq 'Custom (on-premises)') {
-            $i.Value = 'Not applicable - use your existing on-premises SuperHost; skip Azure host creation (script 00).'
+        if ($i.Key -in 'CliCreateHostVM', 'CliCreateHostRG' -and ((Test-OnPremisesPlan) -or ($items | Where-Object Key -eq 'HostVMSize').Value -eq 'Custom (on-premises)')) {
+            $i.Value = if ($i.Key -eq 'CliCreateHostRG') { 'Not applicable - an on-premises Super Host needs no Azure host VM resource group.' } else { 'Not applicable - use your existing on-premises SuperHost; skip Azure host creation (script 00).' }
             $i.Example = $i.Value
             $i.Status = 'Not applicable'
             continue
         }
         $i.Value   = Expand-LabTemplate $i.Command
         $i.Example = $i.Value
-        if ($i.Key -eq 'CliCreateHostVM') {
+        if ($i.Key -in 'CliCreateHostVM', 'CliCreateHostRG') {
             $i.Status = if ($i.Value -match "<[A-Za-z][A-Za-z0-9_]+>") { 'Fill values' } else { 'Copy' }
         }
     }
@@ -1214,11 +1426,13 @@ function Test-Values([switch]$Quiet) {
     $byKey = @{}
     foreach ($i in $items) { $byKey[$i.Key] = $i }
     foreach ($i in $items) {
+        #Azure-only rows of an on-premises Super Host keep their values but are not used or checked
+        if ($i.NotApplicable) { $i.Status = 'Not applicable'; continue }
         #Reminder rows (passwords) are never recorded or checked
         if ($i.Type -eq "reminder") { $i.Status = "Reminder"; continue }
         if ($i.Type -eq "info")     { $i.Status = "Built-in"; continue }
         if ($i.Type -eq "cli")      {
-            $i.Status = if ($i.Key -eq 'CliCreateHostVM' -and $byKey.HostVMSize.Value -eq 'Custom (on-premises)') { 'Not applicable' } elseif ($i.Value -match "<[A-Za-z][A-Za-z0-9_]+>") { "Fill values" } else { "Copy" }
+            $i.Status = if ($i.Key -in 'CliCreateHostVM', 'CliCreateHostRG' -and ((Test-OnPremisesPlan) -or $byKey.HostVMSize.Value -eq 'Custom (on-premises)')) { 'Not applicable' } elseif ($i.Value -match "<[A-Za-z][A-Za-z0-9_]+>") { "Fill values" } else { "Copy" }
             continue
         }
         if ($i.Type -eq "command")  {
@@ -1271,7 +1485,7 @@ function Test-Values([switch]$Quiet) {
     }
     if (-not (Update-HostSizingStatus)) { $problems++; if (-not $Quiet) { Write-Log ('INVALID HOST SIZING: ' + ($items | Where-Object Key -eq 'HostAvailableVcpus').Hint) } }
     elseif (-not $Quiet) { Write-HostSizingWarning }
-    if (-not (Update-LabSizingStatus)) { $problems++; if (-not $Quiet) { Write-Log $ui.txtSizingSummary.Text } }
+    if (-not (Update-LabSizingStatus)) { $problems++; if (-not $Quiet) { Write-Log $script:SizingSummaryText } }
     elseif (-not $Quiet) { Write-LabSizingWarning }
     $problems += Test-Network -Quiet:$Quiet
     if (-not $Quiet) {
@@ -1372,7 +1586,7 @@ function Test-Network([switch]$Quiet) {
 function Invoke-Rollout {
     if (-not (Set-ClusterIdentifier)) { return }
     if (-not (Update-HostSizingStatus)) { Write-Log ('Rollout blocked: ' + ($items | Where-Object Key -eq 'HostAvailableVcpus').Hint); return }
-    if (-not (Update-LabSizingStatus)) { Write-Log ('Rollout blocked: ' + $ui.txtSizingSummary.Text); return }
+    if (-not (Update-LabSizingStatus)) { Write-Log ('Rollout blocked: ' + $script:SizingSummaryText); return }
     #Secrets are rolled out inside '...' strings - a single quote would break the script, so never allow it
     $quotedSecret = @($items | Where-Object { $_.Type -eq "secret" -and $_.Value -match "'" })
     if ($quotedSecret.Count) {
@@ -1462,7 +1676,8 @@ function Start-AzurePrep([string]$Step) {
     }
     Test-Values -Quiet | Out-Null
     $needed = @("TenantId", "SubscriptionId", "ArcRegion", "HostResourceGroup", "ClusterResourceGroup")
-    $bad = @($items | Where-Object { $needed -contains $_.Key -and $_.Status -ne "OK" })
+    #The host VM resource group is not used (Not applicable) for an on-premises Super Host
+    $bad = @($items | Where-Object { $needed -contains $_.Key -and $_.Status -notin 'OK', 'Not applicable' })
     if ($bad.Count) {
         Write-Log "Fix these values first: $(($bad.Label) -join ', ')"
         return
@@ -1505,6 +1720,7 @@ function Export-Shareable {
 $ui.btnAzRG.Add_Click({     Start-AzurePrep "ResourceGroups" })
 $ui.btnAzRoles.Add_Click({  Start-AzurePrep "Roles" })
 $ui.btnAzPolicy.Add_Click({ Start-AzurePrep "Policy" })
+$ui.btnAzProviders.Add_Click({ Start-AzurePrep "Providers" })
 $ui.btnAzAll.Add_Click({    Start-AzurePrep "All" })
 
 $ui.txtIdentifier.Add_TextChanged({ Set-ClusterIdentifier -Quiet | Out-Null })
@@ -1521,6 +1737,17 @@ $ui.btnModeStarter.ContextMenu   = New-SizingPresetMenu 'Starter'
 $window.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]{
     param($sender, $e)
     if ($e.OriginalSource -is [System.Windows.Controls.Button] -and $e.OriginalSource.Name -eq 'btnHostSizes') { Refresh-HostSizes; Update-Details; $e.Handled = $true }
+})
+#Super Host type option buttons (every row's template holds a hidden pair, so check the row). The grid holds back
+#a cell binding until the row is committed, so the clicked button sets the value itself.
+$window.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [System.Windows.RoutedEventHandler]{
+    param($sender, $e)
+    $source = $e.OriginalSource
+    if ($source -is [System.Windows.Controls.RadioButton] -and $source.DataContext -and $source.DataContext.Key -eq 'SuperHostType') {
+        $chosen = if ($source.Name -eq 'rbHostOnPremises') { 'OnPremises' } else { 'AzureVM' }
+        if ([string]$source.DataContext.Value -cne $chosen) { $source.DataContext.Value = $chosen }
+        $window.Dispatcher.BeginInvoke([action]{ Update-SuperHostType }) | Out-Null
+    }
 })
 $window.AddHandler([System.Windows.Controls.Primitives.Selector]::SelectionChangedEvent, [System.Windows.Controls.SelectionChangedEventHandler]{
     param($sender, $e)
@@ -1553,6 +1780,13 @@ $ui.grid.Add_SelectionChanged({ Update-Commands; Update-Details })
 $script:SecretWarned = $false
 $ui.grid.Add_BeginningEdit({
     param($sender, $e)
+    #The Super Host type is chosen with its option buttons, not typed
+    if ($e.Row.Item.Key -eq 'SuperHostType') { $e.Cancel = $true; return }
+    if ($e.Row.Item.NotApplicable) {
+        $e.Cancel = $true
+        Write-Log "$($e.Row.Item.Label) is only used for an Azure VM Super Host. Choose Azure VM in Super Host type (section 2) to use it."
+        return
+    }
     if ($e.Row.Item.Locked) {
         $e.Cancel = $true
         if ($script:SizingMode) { Write-Log "$($e.Row.Item.Label) is locked by $(Get-SizingModeTitle 'Fasttrack'). Choose Azure Local starter template or Let's get crazy!! to change it." }
@@ -1570,13 +1804,13 @@ $ui.grid.Add_BeginningEdit({
     }
     if ($e.Row.Item.Type -eq "cli") {
         if ($e.Row.Item.Key -eq 'CliCreateHostVM') {
-            if (($items | Where-Object Key -eq 'HostVMSize').Value -eq 'Custom (on-premises)') {
+            if ((Test-OnPremisesPlan) -or ($items | Where-Object Key -eq 'HostVMSize').Value -eq 'Custom (on-premises)') {
                 $e.Cancel = $true
-                Write-Log 'Azure host creation is not applicable to Custom (on-premises). Use your existing SuperHost and skip script 00.'
+                Write-Log 'Azure host creation is not applicable to an on-premises Super Host. Use your existing SuperHost and skip script 00.'
                 return
             }
             if (-not (Update-HostSizingStatus)) { $e.Cancel = $true; Write-Log ('Cannot copy host command: ' + ($items | Where-Object Key -eq 'HostAvailableVcpus').Hint); return }
-            if (-not (Update-LabSizingStatus)) { $e.Cancel = $true; Write-Log ('Cannot copy host command: ' + $ui.txtSizingSummary.Text); return }
+            if (-not (Update-LabSizingStatus)) { $e.Cancel = $true; Write-Log ('Cannot copy host command: ' + $script:SizingSummaryText); return }
             Write-HostSizingWarning
             Write-LabSizingWarning
         }

@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.07
+# Version: ALF Lab Builder 2.2.08
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.07'
+$ALFVersion = '2.2.08'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
