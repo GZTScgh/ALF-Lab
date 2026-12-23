@@ -1,5 +1,5 @@
 ﻿{
-    "Notes":  "Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size or Custom (on-premises). Delete this file to use the built-in values.",
+    "Notes":  "Values the Planning Console sizing buttons apply. Right-click a button to save the current sizing, or edit here and click Reload. Fasttrack locks them; the starter template applies them and leaves them editable. HostVMSize must be a built-in size, or Custom (on-premises) to choose an on-premises Super Host. Delete this file to use the built-in values.",
     "Fasttrack":  {
                       "HostVMSize":  "Standard_D32s_v5",
                       "HostAvailableVcpus":  "32",

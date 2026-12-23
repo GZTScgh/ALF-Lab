@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 00.Workstation-CreateHostVM.ps1
 # Creates the Azure VM that hosts the whole nested lab
 #
@@ -22,6 +22,7 @@ $ResourceGroup  = "{{HostResourceGroup}}"   #resource group for the host VM (set
 $Location       = "{{ArcRegion}}"        #same region as the cluster - set in the Lab Builder
 
 #Host VM
+$SuperHostType = "{{SuperHostType}}"   #Planning Console section 2: AzureVM, or OnPremises (this script is not used)
 $VMName       = "{{HostVMName}}"     #max 15 characters (Windows computer name limit) - set in the Lab Builder
 $VMSize       = "{{HostVMSize}}"       #selected in Planning Console section 2
 $AvailableVcpus = "{{HostAvailableVcpus}}" #default/recommended 20, minimum 12 (12-19 warns); validate against this region's SKU metadata
@@ -38,12 +39,13 @@ $AutoShutdownUTC = "2300"
 ####### End of variables ######################
 
 
-if ($VMSize -eq 'Custom (on-premises)') {
-    throw 'Azure host creation is not applicable to Custom (on-premises). Use your existing Windows/Hyper-V SuperHost and start with the host-side lab steps; no Azure sign-in or resource creation was attempted.'
+#Plans saved before 2.2.08 chose an on-premises Super Host as the size Custom (on-premises)
+if ($SuperHostType -eq 'OnPremises' -or $VMSize -eq 'Custom (on-premises)') {
+    throw 'Azure host creation is not applicable to an on-premises Super Host (Planning Console section 2: On-premises Windows Server with Hyper-V). Use your existing Windows/Hyper-V SuperHost and start with the host-side lab steps; no Azure sign-in or resource creation was attempted.'
 }
 
 #Stop if this is the template (values not filled in by the Lab Builder yet)
-if ("$TenantId$SubscriptionId$Location$VMName$ResourceGroup$AdminUser$VMSize$AvailableVcpus" -match '\{\{') {
+if ("$TenantId$SubscriptionId$Location$VMName$ResourceGroup$AdminUser$VMSize$AvailableVcpus$SuperHostType" -match '\{\{') {
     throw "This script still has placeholders ({{...}}). Open the Planning Console (Launch-ALFLabBuilder.cmd), fill in the values, and use 'Roll out scripts'."
 }
 

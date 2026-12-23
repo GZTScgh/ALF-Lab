@@ -1,5 +1,5 @@
 ﻿##############################################################################
-# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # AZURE PREPARATION - Azure Local lab: {{ClusterName}}
 # Created by the ALF Lab Builder from your lab values.
 #
@@ -10,7 +10,8 @@
 #   Tenant           : {{TenantId}}
 #   Subscription     : {{SubscriptionId}}
 #   Region           : {{ArcRegion}}
-#   Host VM RG       : {{HostResourceGroup}}
+#   Super Host type  : {{SuperHostType}}
+#   Host VM RG       : {{HostResourceGroup}}   (Azure VM Super Host only)
 #   Cluster RG       : {{ClusterResourceGroup}}
 ##############################################################################
 
@@ -23,6 +24,7 @@ az account show --query "{Subscription:name, Id:id, State:state, SignedInAs:user
 
 # ---------- STEP 2 - Create the resource groups ----------
 # Host VM (super-host) resource group - the Azure VM, its disks, NIC, public IP and NSG
+# Skip this line for an on-premises Super Host (Super Host type OnPremises)
 az group create --name {{HostResourceGroup}} --location {{ArcRegion}} -o table
 
 # Azure Local cluster resource group - ONE PER CLUSTER

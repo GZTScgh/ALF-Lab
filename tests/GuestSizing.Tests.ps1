@@ -86,6 +86,13 @@ $badCustom = $custom.Clone(); $badCustom.HostAvailableVcpus = '11'
 Assert-Throws { Test-ALFLabSizing $badCustom } 'The same minimum host CPU requirement applies on-premises.'
 $badCustom = $custom.Clone(); $badCustom.HostMemoryGB = '95'
 Assert-Throws { Test-ALFLabSizing $badCustom } 'The same minimum host RAM requirement applies on-premises.'
+$onPremisesType = $values.Clone(); $onPremisesType.SuperHostType = 'OnPremises'; $onPremisesType.HostVMSize = 'Standard_D48als_v7'; $onPremisesType.HostAvailableVcpus = '64'; $onPremisesType.HostMemoryGB = '256'
+$typeBudget = Test-ALFLabSizing $onPremisesType $sku
+Assert ($typeBudget.AllocatableMemoryGB -eq 240 -and [string]::IsNullOrEmpty($typeBudget.Warning)) 'An on-premises Super Host type budgets its entered 256 GB, not the greyed-out D48als_v7''s 96 GB, with no SKU warnings.'
+$onPremisesType.SuperHostType = 'AzureVM'
+Assert-Throws { Test-ALFLabSizing $onPremisesType } 'The same values as an Azure VM must match the D48als_v7''s 96 GB.'
+Assert ((Test-ALFOnPremisesHost @{ SuperHostType = 'OnPremises' }) -and (Test-ALFOnPremisesHost @{ HostVMSize = 'Custom (on-premises)' }) -and -not (Test-ALFOnPremisesHost @{ SuperHostType = 'AzureVM'; HostVMSize = 'Standard_D48als_v7' }) -and -not (Test-ALFOnPremisesHost @{ SuperHostType = '{{SuperHostType}}' })) 'On-premises is the Super Host type, or the Custom (on-premises) size of older plans and presets.'
+Assert ((Get-Command Get-ALFPlannedGuestSizing).Definition.Contains("SuperHostType='{{SuperHostType}}'")) 'Scripts 04dc, 04adm and 10 receive the Super Host type, so on-premises RAM is not matched to an Azure size.'
 
 Assert (@('', 'starter', '{{SizingMode}}', 'unknown' | Where-Object { (Get-ALFSizingMode $_) -ne 'Starter' }).Count -eq 0 -and (Get-ALFSizingMode 'crazy') -eq 'Crazy' -and (Get-ALFSizingMode 'FASTTRACK') -eq 'Fasttrack') 'A blank, unknown or unfilled sizing option is the starter template; names match in any case.'
 $fast = Get-ALFFasttrackSizing
@@ -175,39 +182,49 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path
 $fn = $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-LabSizingStatus'}, $true)[0]
 . ([scriptblock]::Create($fn.Extent.Text))
 $items = @($values.GetEnumerator() | ForEach-Object {[pscustomobject]@{Key=$_.Key;Value=$_.Value;Status='';Hint=''}})
-$ui = @{txtSizingSummary=[Windows.Controls.TextBlock]::new()}
+foreach ($name in 'Get-ALFSizingChart', 'Update-SizingChart') { . ([scriptblock]::Create($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)[0].Extent.Text)) }
 $script:HostSkus = @(); $script:HostSkuContext = ''
 $script:SizingMode = ''
-Assert ((Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '^Choose a sizing option above \(the Fast Track values are shown until you do\)\. 2 nodes: 78 / 80') 'Until a sizing option is chosen, the summary asks for one.'
+Assert ((Update-LabSizingStatus) -and $script:SizingSummaryText -match '^Choose a sizing option above \(the Fast Track values are shown until you do\)\. 2 nodes: 78 / 80') 'Until a sizing option is chosen, the summary asks for one.'
 $script:SizingMode = 'Starter'
 Assert (Update-LabSizingStatus) 'Planning accepts the default budget even without Azure refresh.'
-Assert ($ui.txtSizingSummary.Text -match '78 / 80' -and $ui.txtSizingSummary.Text -match '28 guest vCPUs / 20') 'Show RAM headroom and shared CPU allocations together.'
+Assert ($script:SizingSummaryText -match '78 / 80' -and $script:SizingSummaryText -match '28 guest vCPUs / 20') 'Show RAM headroom and shared CPU allocations together.'
 ($items | Where-Object Key -eq 'HostAvailableVcpus').Value = '16'
-Assert ((Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match 'below the recommended 20' -and ($items | Where-Object Key -eq 'HostAvailableVcpus').Status -eq '') 'Planning allows a 16-vCPU SuperHost and shows the performance warning.'
+Assert ((Update-LabSizingStatus) -and $script:SizingSummaryText -match 'below the recommended 20' -and ($items | Where-Object Key -eq 'HostAvailableVcpus').Status -eq '') 'Planning allows a 16-vCPU SuperHost and shows the performance warning.'
 ($items | Where-Object Key -eq 'HostAvailableVcpus').Value = '11'
 Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'HostAvailableVcpus').Status -eq 'Invalid sizing') 'Planning flags a SuperHost below the 12-vCPU minimum.'
 $cpuItem = $items | Where-Object Key -eq 'HostAvailableVcpus'; $cpuItem.Value = '20'; $cpuItem.Status = ''
 $items += [pscustomobject]@{Key='NodeCount';Value='3';Status='';Hint=''}
-Assert (-not (Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '3 nodes' -and ($items | Where-Object Key -eq 'HostMemoryReserveGB').Status -eq 'Invalid sizing') 'Planning three nodes on the default SuperHost is flagged before rollout.'
+Assert (-not (Update-LabSizingStatus) -and $script:SizingSummaryText -match '3 nodes' -and ($items | Where-Object Key -eq 'HostMemoryReserveGB').Status -eq 'Invalid sizing') 'Planning three nodes on the default SuperHost is flagged before rollout.'
 ($items | Where-Object Key -eq 'NodeCount').Value = '17'
 Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeCount').Status -eq 'Invalid sizing') 'An out-of-range node count marks its own row.'
 ($items | Where-Object Key -eq 'NodeCount').Value = '2'
-Assert ((Update-LabSizingStatus) -and $ui.txtSizingSummary.Text -match '^2 nodes: 78 / 80' -and ($items | Where-Object Key -eq 'NodeCount').Status -eq 'OK') 'The summary names the planned node count.'
+Assert ((Update-LabSizingStatus) -and $script:SizingSummaryText -match '^2 nodes: 78 / 80' -and ($items | Where-Object Key -eq 'NodeCount').Status -eq 'OK') 'The summary names the planned node count.'
 Assert (($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'OK') 'The recommended 36 GB node RAM is OK.'
 ($items | Where-Object Key -eq 'NodeMemoryGB').Value = '24'
-Assert ((Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'Below recommended' -and $ui.txtSizingSummary.Text -match '24 GB node RAM is below the recommended 36 GB' -and $script:LabSizingWarning -match '32 GB') 'Planning allows node RAM below 36 GB with a warning instead of blocking rollout.'
+Assert ((Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'Below recommended' -and $script:SizingSummaryText -match '24 GB node RAM is below the recommended 36 GB' -and $script:LabSizingWarning -match '32 GB') 'Planning allows node RAM below 36 GB with a warning instead of blocking rollout.'
 ($items | Where-Object Key -eq 'NodeMemoryGB').Value = '0'
 Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'NodeMemoryGB').Status -eq 'Invalid sizing') 'Node RAM must still be a positive whole number.'
 ($items | Where-Object Key -eq 'NodeMemoryGB').Value = '72'
 Assert (-not (Update-LabSizingStatus)) 'Planning reports insufficient RAM before command copying or rollout.'
-Assert ($ui.txtSizingSummary.Text -match '^INVALID LAB SIZING:') 'Expose the actionable allocation failure in the live summary.'
+Assert ($script:SizingSummaryText -match '^INVALID LAB SIZING:') 'Expose the actionable allocation failure in the live summary.'
+$chart = $script:SizingChart
+$ramBar = $chart.Bars[0]; $cpuBar = $chart.Bars[1]
+Assert ($chart.Text -ceq $script:SizingSummaryText -and $chart.Color -eq '#A4262C') 'The chart after section 4 shows the summary line in its colour.'
+Assert ($ramBar.Label -eq 'RAM (GB)' -and @($ramBar.Segments).Count -eq 4 -and $ramBar.MarkerVisibility -eq 'Visible' -and $ramBar.Detail -eq '166 GB needed of 96 GB - 70 GB over' -and [math]::Abs((($ramBar.Segments | Measure-Object Width -Sum).Sum) - $ramBar.TrackWidth) -lt 1 -and [math]::Abs($ramBar.MarkerX - 96 / 166 * $ramBar.TrackWidth) -lt 0.1) 'Too much RAM: the bar is scaled to what the VMs need, with a marker at the SuperHost''s RAM.'
+Assert ($cpuBar.Label -eq 'vCPUs' -and $cpuBar.Detail -eq '28 vCPUs assigned to 20 host vCPUs - shared (1.4x)' -and $cpuBar.MarkerVisibility -eq 'Visible' -and $cpuBar.OverColor -ne $ramBar.OverColor) 'Shared vCPUs are tinted amber past the host''s vCPU marker, not the RAM red.'
+$fit = Get-ALFSizingChart @{ HostMemoryGB = '96'; HostMemoryReserveGB = '16'; HostAvailableVcpus = '48'; DCMemoryGB = '2'; DCVcpus = '2'; AdminMemoryGB = '4'; AdminVcpus = '2'; NodeMemoryGB = '36'; NodeVcpus = '12'; NodeCount = '2' } 'fits' '#107C10' 500
+Assert ($fit.Bars[0].Detail -eq '78 GB to VMs + 16 GB reserve of 96 GB; 2 GB free' -and $fit.Bars[0].MarkerVisibility -eq 'Collapsed' -and (@($fit.Bars[0].Segments | ForEach-Object Width) -join ',') -eq '10.4,20.8,375,83.3') 'A plan that fits: one RAM segment each for the DC, admin station, both nodes and the reserve, sized to the SuperHost RAM, with the rest free.'
+Assert ($fit.Bars[1].Detail -eq '28 of 48 vCPUs assigned; 20 free' -and (@($fit.Bars[1].Segments | ForEach-Object Width) -join ',') -eq '20.8,20.8,250' -and $fit.Legend[2].Text -eq 'Azure Local nodes: 2 x 36 GB, 2 x 12 vCPUs' -and $fit.Legend.Count -eq 5) 'vCPUs have DC, admin station and node segments; the legend gives each VM type''s RAM and vCPUs.'
+$unreadable = Get-ALFSizingChart @{ HostMemoryGB = 'x'; NodeMemoryGB = '' } 'bad' '#A4262C'
+Assert (@($unreadable.Bars[0].Segments).Count -eq 0 -and $unreadable.Bars[0].MarkerVisibility -eq 'Collapsed') 'Unreadable values draw empty bars instead of failing.'
 ($items | Where-Object Key -eq 'NodeVcpus').Value = ''
 ($items | Where-Object Key -eq 'DCMemoryGB').Value = ''
 Update-LabSizingStatus | Out-Null
 Assert (($items | Where-Object Key -eq 'NodeVcpus').Status -eq 'Invalid sizing' -and ($items | Where-Object Key -eq 'DCMemoryGB').Status -eq 'Invalid sizing') 'Several invalid input fields must not be shown as OK when the first validation failure is reported.'
 foreach ($row in $items) { if ($tiny.ContainsKey($row.Key)) { $row.Value = $tiny[$row.Key] } }
 $script:SizingMode = 'Crazy'
-Assert ((Update-LabSizingStatus) -and @($items | Where-Object { $_.Key -in $tiny.Keys -and $_.Status -notin '', 'OK' }).Count -eq 0 -and $ui.txtSizingSummary.Text -match 'No guardrails') 'Let''s get crazy!! shows small sizes as OK, never Below recommended, and says the guardrails are off.'
+Assert ((Update-LabSizingStatus) -and @($items | Where-Object { $_.Key -in $tiny.Keys -and $_.Status -notin '', 'OK' }).Count -eq 0 -and $script:SizingSummaryText -match 'No guardrails') 'Let''s get crazy!! shows small sizes as OK, never Below recommended, and says the guardrails are off.'
 $script:SizingMode = 'Starter'
 Assert (-not (Update-LabSizingStatus) -and ($items | Where-Object Key -eq 'HostMemoryGB').Status -eq 'Invalid sizing') 'The starter template flags the same sizes again.'
 
@@ -278,8 +295,8 @@ $exampleJson = $examplePlan | ConvertTo-Json -Depth 6
 Initialize-ALFPlanSections $examplePlan
 $sectionIndex = @($examplePlan.Values | ForEach-Object { [array]::IndexOf($sections, $_.Group) })
 Assert (($examplePlan | ConvertTo-Json -Depth 6) -ceq $exampleJson -and $sectionIndex -notcontains -1 -and (($sectionIndex | Sort-Object) -join ',') -eq ($sectionIndex -join ',')) 'New plans already use the nine sections, in order.'
-Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[1] | ForEach-Object Key) -join ',') -eq 'HostVMSize,HostResourceGroup,CliCreateHostRG,HostVMName,HostAvailableVcpus,HostMemoryGB,HostMemoryReserveGB,CliCreateHostVM,HostAdminName,HostAdminPassword' -and $sections[1] -ceq '2. Super Host - Azure VM or on-premises Hyper-V host. This will host the VMs used in this lab') 'Section 2 is only the Super Host.'
-Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[3] | ForEach-Object Key) -join ',') -eq 'DCVcpus,DCMemoryGB,AdminVcpus,AdminMemoryGB,NodeCount,NodeVcpus,NodeMemoryGB') 'Section 4 holds the lab VM sizing.'
+Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[1] | ForEach-Object Key) -join ',') -eq 'SuperHostType,HostVMSize,HostAvailableVcpus,HostMemoryGB,HostResourceGroup,CliCreateHostRG,HostVMName,CliCreateHostVM,HostAdminName,HostAdminPassword' -and $sections[1] -ceq '2. Super Host - Azure VM or on-premises Hyper-V host. This will host the VMs used in this lab') 'Section 2 is only the Super Host: its type first, its size, CPUs and RAM, then the Azure-only rows.'
+Assert ((@($examplePlan.Values | Where-Object Group -ceq $sections[3] | ForEach-Object Key) -join ',') -eq 'DCVcpus,DCMemoryGB,AdminVcpus,AdminMemoryGB,NodeCount,NodeVcpus,NodeMemoryGB,HostMemoryReserveGB') 'Section 4 holds the lab VM sizing, with Reserve RAM for Super Host last (just above the sizing chart).'
 $phaseCode = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$SectionPhase' } | Select-Object -First 1
 . ([scriptblock]::Create($phaseCode.Extent.Text))
 Assert ((@(1..9 | ForEach-Object { $SectionPhase["$_"] }) -join ',') -eq 'Lab,Lab,Lab,Lab,Cluster,Cluster,Cluster,Cluster,Lab') 'Section 4 is blue like the other lab sections; 5-8 are the purple cluster sections.'
@@ -298,6 +315,41 @@ $starterChanges = @(Set-ALFSizingModeValues $sizingRows 'Starter' $starterValues
 Assert ($starterChanges.Count -eq 1 -and $sizingRows[2].Value -eq '3' -and @($sizingRows | Where-Object Locked).Count -eq 0) 'The starter template applies its recorded values and leaves the rows editable.'
 $unchosen = @(Set-ALFSizingModeValues $sizingRows '' $fast)
 Assert ($unchosen.Count -eq 1 -and $sizingRows[2].Value -eq '2' -and @($sizingRows[0..3] | Where-Object { -not $_.Locked }).Count -eq 0 -and -not $sizingRows[4].Locked) 'Until an option is chosen, the fasttrack values are filled in and locked.'
+$typeRows = @((New-SizingRow 'SuperHostType' 'AzureVM'), (New-SizingRow 'HostVMSize' 'Standard_E32s_v5'), (New-SizingRow 'HostMemoryGB' '96'))
+$onPremisesPreset = Get-ALFFasttrackSizing; $onPremisesPreset.HostVMSize = 'Custom (on-premises)'; $onPremisesPreset.HostMemoryGB = '256'
+$typeChanges = @(Set-ALFSizingModeValues $typeRows 'Fasttrack' $onPremisesPreset)
+Assert ($typeChanges -contains 'SuperHostType label: AzureVM -> OnPremises' -and $typeRows[0].Value -eq 'OnPremises' -and $typeRows[1].Value -eq 'Standard_E32s_v5' -and $typeRows[2].Value -eq '256') 'Values saved for an on-premises Super Host choose it and keep the plan''s Azure size instead of writing Custom (on-premises) into the SKU.'
+Assert (-not $typeRows[0].Locked -and $typeRows[1].Locked -and -not $typeRows[2].Locked) 'Fast Track locks the SKU but not the Super Host type or an on-premises host''s RAM.'
+$hostRows = @((New-SizingRow 'SuperHostType' 'OnPremises'), (New-SizingRow 'HostVMSize' 'Standard_D48als_v7'), (New-SizingRow 'HostAvailableVcpus' '64'), (New-SizingRow 'HostMemoryGB' '256'), (New-SizingRow 'HostMemoryReserveGB' '32'), (New-SizingRow 'NodeMemoryGB' '48'))
+$onPremisesChanges = @(Set-ALFSizingModeValues $hostRows 'Fasttrack' $fast)
+Assert ((@($hostRows[2..4] | ForEach-Object Value) -join ',') -eq '64,256,32' -and @($hostRows[2..4] | Where-Object Locked).Count -eq 0 -and $hostRows[5].Value -eq '36' -and $hostRows[5].Locked -and $hostRows[1].Locked -and $onPremisesChanges.Count -eq 1) 'On-premises under Fast Track: the typed vCPUs, RAM and reserve are kept and stay editable; the guest sizing is still set and locked.'
+$null = Set-ALFSizingModeValues $hostRows '' $fast
+Assert ((@($hostRows[2..4] | ForEach-Object Value) -join ',') -eq '64,256,32' -and @($hostRows[2..4] | Where-Object Locked).Count -eq 0) 'Before a sizing option is chosen, an on-premises host''s values are also kept and editable.'
+$hostRows[0].Value = 'AzureVM'
+$backToAzure = @(Set-ALFSizingModeValues $hostRows 'Fasttrack' $fast -KeepHostType)
+Assert ((@($hostRows[2..4] | ForEach-Object Value) -join ',') -eq '20,96,16' -and @($hostRows[2..4] | Where-Object { -not $_.Locked }).Count -eq 0 -and $backToAzure.Count -eq 3) 'Back on Azure VM, Fast Track sets its host values and locks them again.'
+$null = Set-ALFSizingModeValues $hostRows 'Fasttrack' $onPremisesPreset -KeepHostType
+Assert ($hostRows[0].Value -eq 'AzureVM' -and (@($hostRows[2..4] | ForEach-Object Value) -join ',') -eq '20,96,16' -and @($hostRows[2..4] | Where-Object Locked).Count -eq 0) 'Picking Azure VM is not undone by Fast Track values saved for an on-premises host; their host values do not fit an Azure size, so the rows stay editable.'
+Assert ((Format-ALFSizingPreset $onPremisesPreset) -like 'On-premises Super Host, 20 vCPUs, 256 GB RAM*') 'Values saved for an on-premises Super Host are described as such.'
+#The table row class: the Super Host type option buttons and the greyed-out Azure-only rows
+$classSource = ($tokens | Where-Object { $_.Kind -eq 'HereStringLiteral' -and $_.Value.Contains('public class LabValue') } | Select-Object -First 1).Value
+Add-Type -TypeDefinition $classSource.Replace('public class LabValue', 'public class LabValueSuperHostTest')
+$typeRow = New-Object LabValueSuperHostTest
+$typeRow.Value = 'AzureVM'
+Assert ($typeRow.IsAzureVm -and -not $typeRow.IsOnPremises) 'Azure VM is checked for an Azure VM Super Host.'
+$typeRow.IsOnPremises = $true; $typeRow.IsAzureVm = $false
+Assert ($typeRow.Value -ceq 'OnPremises' -and $typeRow.IsOnPremises -and -not $typeRow.IsAzureVm) 'Clicking On-premises saves OnPremises; the other button clearing itself changes nothing.'
+$typeRow.IsAzureVm = $true; $typeRow.IsOnPremises = $false
+Assert ($typeRow.Value -ceq 'AzureVM') 'Clicking Azure VM saves AzureVM.'
+$skuRow = New-Object LabValueSuperHostTest
+Assert ($skuRow.Usable) 'An Azure-only row is usable for an Azure VM Super Host.'
+$skuRow.NotApplicable = $true
+Assert (-not $skuRow.Usable -and $skuRow.Editable) 'On-premises greys out an Azure-only row without locking it.'
+$skuRow.NotApplicable = $false; $skuRow.Locked = $true
+Assert (-not $skuRow.Usable) 'Fast Track still disables a locked SKU.'
+$xamlText = ($tokens | Where-Object { $_.Kind -eq 'HereStringLiteral' -and $_.Value.TrimStart().StartsWith('<Window') } | Select-Object -First 1).Value
+Assert ($xamlText.Contains('Content="On-premises Windows Server with Hyper-V" IsChecked="{Binding IsOnPremises, Mode=TwoWay}"') -and $xamlText.Contains('Content="Azure VM" IsChecked="{Binding IsAzureVm, Mode=TwoWay}"') -and $xamlText.Contains('<DockPanel IsEnabled="{Binding Usable}">') -and $xamlText.Contains('Binding="{Binding NotApplicable}" Value="True"><Setter Property="Foreground" Value="#A0A0A0"/>')) 'Section 2 shows the two Super Host type buttons; the SKU and Refresh Azure sizes grey out with the Azure-only rows.'
+Assert ($xamlText.Contains("<DataTrigger Binding=`"{Binding Name}`" Value=`"$($sections[3])`"><Setter Property=`"Visibility`" Value=`"Visible`"/>") -and $xamlText.Contains('Content="{Binding Tag, RelativeSource={RelativeSource AncestorType=Window}}"') -and -not $xamlText.Contains('txtSizingSummary')) 'The sizing summary and bar chart sit right after section 4, not at the top of the window.'
 $choices = foreach ($plan in [pscustomobject]@{ Values = @() }, [pscustomobject]@{ SizingMode = '' }, [pscustomobject]@{ SizingMode = ' ' }, [pscustomobject]@{ SizingMode = 'crazy' }, [pscustomobject]@{ SizingMode = 'Fasttrack' }, [pscustomobject]@{ SizingMode = 'unknown' }) { "[$(Get-ALFPlanSizingChoice $plan)]" }
 Assert (($choices -join ',') -ceq '[Starter],[],[],[Crazy],[Fasttrack],[Starter]') 'Plans saved before 2.2.00 use the starter template; a blank choice means none chosen yet.'
 

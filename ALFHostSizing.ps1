@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.07
+﻿# Version: ALF Lab Builder 2.2.08
 # SKU capabilities are scoped to the chosen subscription and region.
 function Initialize-ALFHostSizingPlan($Plan) {
     $hostRow = $Plan.Values | Where-Object Key -eq 'HostVMName' | Select-Object -First 1
@@ -51,6 +51,88 @@ function Initialize-ALFHostSizingPlan($Plan) {
         if ($cli.PSObject.Properties['Description'] -and $cli.Description) {
             $cli.Description = ([string]$cli.Description).Replace('Region is fixed to southcentralus and size/available vCPUs to the section 2 selections.', "Region is the plan's Region (section 5), the same as script 00 and Refresh Azure sizes; size/available vCPUs are the section 2 selections.")
         }
+    }
+}
+
+#Super Host type, the first row of Planning Console section 2: an Azure VM (created by script 00 or the Azure CLI
+#rows) or an existing on-premises Windows Server with Hyper-V. Test-ALFOnPremisesHost (ALFGuestSizing.ps1) reads it.
+function Get-ALFSuperHostTypeRow([string]$Group) {
+    [pscustomobject]@{
+        Key = 'SuperHostType'; Group = $Group; Label = 'Super Host type'; Value = 'AzureVM'
+        Description = 'Where the lab VMs run. On-premises Windows Server with Hyper-V: a server you already have; enter the vCPUs and RAM it has for this lab below. The Azure-only rows (Host VM size, resource group, both Azure CLI rows, Azure VM name and administrator account) are greyed out, Azure Prep does not create the host resource group, and script 00 is skipped. Azure VM: script 00 or the Azure CLI rows create the Super Host in Azure with the Host VM size (SKU) and the rows below Super Host RAM. Switching keeps the greyed-out values. The sizing options at the top do not lock this choice, and an on-premises Super Host''s vCPUs, RAM and reserve can always be typed in (Fast Track values don''t overwrite them).'
+        Example = 'AzureVM'; Pattern = '^(AzureVM|OnPremises)$'
+        Hint = 'Choose On-premises Windows Server with Hyper-V or Azure VM.'
+        UsedIn = '00.Workstation-CreateHostVM.ps1, Azure-Prep.ps1, ALFGuestSizing.ps1 (04dc, 04adm, 10)'
+        DifferentFrom = ''; Type = ''; Command = ''; Private = $false
+    }
+}
+
+#Section 2 rows only used to create the Azure VM; greyed out (not applicable) for an on-premises Super Host
+function Get-ALFAzureHostKeys { @('HostVMSize', 'HostResourceGroup', 'CliCreateHostRG', 'HostVMName', 'CliCreateHostVM', 'HostAdminName', 'HostAdminPassword') }
+
+#Section 2 order: the type, the size and capacity rows, then the Azure-only rows. Reserve RAM is the last row of section 4.
+function Get-ALFSuperHostRowOrder { @('SuperHostType', 'HostVMSize', 'HostAvailableVcpus', 'HostMemoryGB', 'HostResourceGroup', 'CliCreateHostRG', 'HostVMName', 'CliCreateHostVM', 'HostAdminName', 'HostAdminPassword') }
+
+#Super Host row names (2.2.08); plans saved before keep their own until loaded
+function Get-ALFSuperHostLabels { @{ HostAvailableVcpus = 'Super Host available CPUs (or vCPUS)'; HostMemoryGB = 'Super Host RAM (GB)'; HostMemoryReserveGB = 'Reserve RAM for Super Host (GB)' } }
+
+#Plans saved before 2.2.08 have no Super Host type row and choose an on-premises host as the size
+#"Custom (on-premises)". Add the row (Azure VM, or On-premises for that size, which then gets the default SKU),
+#use the 2.2.08 wording, put section 2 in Get-ALFSuperHostRowOrder order and move Reserve RAM to the end of
+#section 4 (the lab VMs, just above the sizing chart). Run after Initialize-ALFPlanSections.
+function Initialize-ALFSuperHostPlan($Plan) {
+    $sizeRow = @($Plan.Values | Where-Object Key -eq 'HostVMSize') | Select-Object -First 1
+    if (-not $sizeRow) { return }
+    $group = $sizeRow.Group
+    $typeRow = @($Plan.Values | Where-Object Key -eq 'SuperHostType') | Select-Object -First 1
+    $added = @()
+    if (-not $typeRow) {
+        $typeRow = Get-ALFSuperHostTypeRow $group
+        $added = @($typeRow)
+    }
+    if ([string]$sizeRow.Value -eq 'Custom (on-premises)') {
+        $typeRow.Value = 'OnPremises'
+        $sizeRow.Value = 'Standard_D48als_v7'
+    }
+    $sizeRow.Pattern = '^Standard_[A-Za-z0-9_]+$'
+    $sizeText = 'Azure VM size for the Super Host (Azure VM only - greyed out for an on-premises Super Host). Pick a built-in size, or Refresh Azure sizes for the sizes this subscription can use in the plan''s Region. Azure CPU-support metadata remains advisory.'
+    foreach ($name in 'Description', 'Hint') {
+        if ($sizeRow.PSObject.Properties[$name] -and ([string]$sizeRow.$name).Contains('Custom (on-premises)')) { $sizeRow.$name = $sizeText }
+    }
+    foreach ($row in @($Plan.Values | Where-Object Group -eq $group)) {
+        foreach ($name in 'Description', 'Hint') {
+            if ($row.PSObject.Properties[$name] -and $row.$name) {
+                $row.$name = ([string]$row.$name).Replace('For Custom (on-premises), ', 'For an on-premises Super Host, ').Replace('Custom (on-premises) uses your manually entered capacity', 'An on-premises Super Host uses your manually entered capacity')
+            }
+        }
+    }
+    $labels = Get-ALFSuperHostLabels
+    foreach ($row in @($added) + @($Plan.Values)) {
+        if ($labels.ContainsKey([string]$row.Key) -and $row.PSObject.Properties['Label']) { $row.Label = $labels[[string]$row.Key] }
+    }
+    $order = @(Get-ALFSuperHostRowOrder)
+    $index = 0
+    $section = @(foreach ($row in @($added) + @($Plan.Values)) {
+        $index++
+        if ($row.Group -eq $group) {
+            $rank = [array]::IndexOf($order, [string]$row.Key)
+            [pscustomobject]@{ Row = $row; Rank = $(if ($rank -ge 0) { $rank } else { 1000 + $index }) }
+        }
+    }) | Sort-Object Rank | ForEach-Object { $_.Row }
+    $placed = $false
+    $Plan.Values = @(foreach ($row in @($Plan.Values)) {
+        if ($row.Group -ne $group) { $row; continue }
+        if (-not $placed) { $section; $placed = $true }
+    })
+    #Reserve RAM is the last row of section 4 (the lab VMs), right above the sizing chart
+    $reserve = @($Plan.Values | Where-Object Key -eq 'HostMemoryReserveGB') | Select-Object -First 1
+    $labVm = @($Plan.Values | Where-Object Key -eq 'NodeMemoryGB') | Select-Object -First 1
+    if ($reserve -and $labVm) {
+        $reserve.Group = $labVm.Group
+        $rest = @($Plan.Values | Where-Object { -not [object]::ReferenceEquals($_, $reserve) })
+        $last = -1
+        for ($i = 0; $i -lt $rest.Count; $i++) { if ($rest[$i].Group -eq $labVm.Group) { $last = $i } }
+        $Plan.Values = @($rest[0..$last]) + @($reserve) + @(if ($last -lt $rest.Count - 1) { $rest[($last + 1)..($rest.Count - 1)] })
     }
 }
 
@@ -119,8 +201,8 @@ function Get-ALFHostSizeSpec([string]$Size, $Sku) {
 function Get-ALFHostSizeChoices([string]$SelectedSize, $Skus) {
     $listed = @(@((Get-ALFKnownHostSizes).Keys) + @($Skus | ForEach-Object { $_.name }) |
         Where-Object { $_ -and $_ -cne 'Standard_D48als_v7' } | Sort-Object -Unique)
-    @('Standard_D48als_v7', 'Custom (on-premises)', $SelectedSize) + $listed |
-        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+    @('Standard_D48als_v7', $SelectedSize) + $listed |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne 'Custom (on-premises)' } | Select-Object -Unique
 }
 
 function Get-ALFHostSkus([string]$SubscriptionId, [string]$Location) {

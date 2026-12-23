@@ -1,11 +1,13 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.07   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.08   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # Azure-Prep.ps1
 # Quick Azure preparation for the Azure Local lab, using the values from the Lab Builder:
-#   -Step ResourceGroups : create the host VM and cluster resource groups (+ resource providers)
+#   -Step ResourceGroups : create the host VM and cluster resource groups;
+#                          an on-premises Super Host needs only the cluster resource group
 #   -Step Roles          : assign the deployment roles (RBAC) on the cluster resource group
 #   -Step Policy         : review the Azure Policy assignments that apply to the cluster resource group
-#   -Step All            : all three, in order
+#   -Step Providers      : register the Azure resource providers (once per subscription)
+#   -Step All            : all four, in order
 #
 # RUN ON: your workstation, with the Azure CLI installed (or Azure Cloud Shell)
 #         The Lab Builder's Azure buttons run this for you in a new PowerShell window.
@@ -13,7 +15,7 @@
 ##############################################################
 
 param(
-    [ValidateSet("ResourceGroups", "Roles", "Policy", "All")]
+    [ValidateSet("ResourceGroups", "Roles", "Policy", "Providers", "All")]
     [string]$Step = "All"
 )
 
@@ -22,6 +24,7 @@ $TenantId          = "{{TenantId}}"
 $SubscriptionId    = "{{SubscriptionId}}"
 $Location          = "{{ArcRegion}}"
 $HostResourceGroup = "{{HostResourceGroup}}"
+$SuperHostType     = "{{SuperHostType}}"   #AzureVM, or OnPremises (no host VM resource group is needed)
 $ResourceGroup     = "{{ClusterResourceGroup}}"   #the Azure Local cluster resource group
 
 #Who gets the roles ("" = the account you sign in with)
@@ -44,7 +47,7 @@ $SubscriptionRoles = @("Azure Stack HCI Administrator", "Reader")
 
 
 #Stop if this is the template (values not filled in by the Lab Builder yet)
-if ("$TenantId$SubscriptionId$Location$HostResourceGroup$ResourceGroup" -match '\{\{') {
+if ("$TenantId$SubscriptionId$Location$HostResourceGroup$SuperHostType$ResourceGroup" -match '\{\{') {
     throw "This script still has placeholders ({{...}}). Open the Planning Console (Launch-ALFLabBuilder.cmd), fill in the values, and use 'Roll out scripts'."
 }
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
@@ -75,22 +78,17 @@ if ($Step -in "ResourceGroups", "All") {
     Write-Host ""
     Write-Host "Create resource groups in $Location" -ForegroundColor Cyan
     #LEARN: az group create is safe to repeat - an existing group is left as it is.
-    foreach ($rg in $HostResourceGroup, $ResourceGroup) {
+    $groups = @($HostResourceGroup, $ResourceGroup)
+    if ($SuperHostType -eq 'OnPremises') {
+        $groups = @($ResourceGroup)
+        Write-Host "  $HostResourceGroup - skipped (on-premises Super Host, no Azure host VM)" -ForegroundColor Yellow
+    }
+    foreach ($rg in $groups) {
         $exists = (az group exists --name $rg) -eq "true"
         if ($exists) { Write-Host "  $rg - already exists" -ForegroundColor Yellow }
         else {
             az group create --name $rg --location $Location --output none
             Write-Host "  $rg - created" -ForegroundColor Green
-        }
-    }
-
-    Write-Host "Register resource providers (first time takes a few minutes)" -ForegroundColor Cyan
-    foreach ($rp in $ResourceProviders) {
-        $state = az provider show --namespace $rp --query registrationState -o tsv
-        if ($state -eq "Registered") { Write-Host "  $rp - registered" -ForegroundColor Yellow }
-        else {
-            az provider register --namespace $rp --wait --output none
-            Write-Host "  $rp - registered now" -ForegroundColor Green
         }
     }
 }
@@ -248,6 +246,26 @@ if ($Step -in "Policy", "All") {
     $Report | Export-Csv -Path $ReportFile -NoTypeInformation
     Write-Host "  Report saved: $ReportFile" -ForegroundColor Green
     Write-Host "After the nodes register, run 15.Workstation-PolicyReview.ps1 for the exact policies acting on them." -ForegroundColor Green
+}
+
+
+#========== STEP: RESOURCE PROVIDERS ==========
+if ($Step -in "Providers", "All") {
+    #LEARN: A resource provider is registered once per subscription and stays registered, so this is
+    #       normally needed only once. One "az provider list" call reads every provider's state, so a
+    #       subscription that already has them all is checked in seconds; only missing ones are registered.
+    Write-Host ""
+    Write-Host "Register resource providers (once per subscription; registering takes a few minutes)" -ForegroundColor Cyan
+    $providerJson = az provider list --query "[].{Namespace:namespace, State:registrationState}" -o json
+    if ($LASTEXITCODE -ne 0) { throw "Can't read the resource providers of subscription $SubscriptionId" }
+    $states = @{}
+    foreach ($p in (($providerJson -join "`n") | ConvertFrom-Json)) { $states[[string]$p.Namespace] = [string]$p.State }
+    foreach ($rp in $ResourceProviders) {
+        if ($states[$rp] -eq "Registered") { Write-Host "  $rp - already registered" -ForegroundColor Yellow; continue }
+        az provider register --namespace $rp --wait --output none
+        if ($LASTEXITCODE -eq 0) { Write-Host "  $rp - registered now" -ForegroundColor Green }
+        else { Write-Warning "$rp could not be registered - you need Contributor or Owner on the subscription" }
+    }
 }
 
 Write-Host ""
