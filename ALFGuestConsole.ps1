@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.09
+# Version: ALF Lab Builder 2.2.10
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.09'
+$ALFVersion = '2.2.10'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -169,6 +169,9 @@ function Start-GuestDeploymentTroubleshooter {
 $AdminLinks = [ordered]@{
     WacWhatsNew = 'https://techcommunity.microsoft.com/blog/windows-admin-center-blog/virtualization-mode-in-windows-admin-center-is-now-generally-available/4573651'
     WacDownload = 'https://aka.ms/DownloadWAC'
+    #Microsoft Evaluation Center, "Download Windows Server 2025 ISO 64-bit (en-US)" - the same page as Host Console step 2's VHDX
+    ServerIso     = 'https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us'
+    ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'
 }
 function Open-GuestLink([string]$Name, [string]$Url) {
     try {
@@ -190,7 +193,7 @@ $script:WacError = ''         #why the last download failed
 $script:WacCard = $null
 
 #Microsoft's file name for a download link (WindowsAdminCenter2611.exe for 2611), read from its redirects
-function Resolve-GuestDownloadName([string]$Url, [string]$Fallback) {
+function Resolve-GuestDownloadName([string]$Url, [string]$Fallback, [string[]]$Extensions = @('exe', 'msi')) {
     try {
         for ($hop = 0; $hop -lt 6; $hop++) {
             $request = [Net.HttpWebRequest]::Create($Url)
@@ -208,7 +211,7 @@ function Resolve-GuestDownloadName([string]$Url, [string]$Fallback) {
             $Url = [Uri]::new([Uri]$Url, $next).AbsoluteUri
         }
         $leaf = [IO.Path]::GetFileName(([Uri]::new($Url, [UriKind]::RelativeOrAbsolute)).OriginalString.Split('?')[0])
-        if ($leaf -match '^[\w.\-]+\.(exe|msi)$') { return $leaf }
+        if ($leaf -match ('^[\w.\-]+\.(' + ($Extensions -join '|') + ')$')) { return $leaf }
     }
     catch { }
     return $Fallback
@@ -351,6 +354,179 @@ function Invoke-GuestWacButton {
     }
     else { Start-GuestWacDownload }
     Update-GuestWacCard
+}
+
+#========== ADMIN STEP 7: WINDOWS SERVER 2025 EVALUATION ISO (BITS) ==========
+#Like Host Console step 2 (the evaluation VHDX), but the install ISO, saved to C:\ISOimages with Microsoft's
+#file name. BITS keeps going if this console is closed; the file is <name>.download until it is complete.
+$ServerIsoFolder   = 'C:\ISOimages'
+$ServerIsoJobName  = 'ALF: Windows Server 2025 evaluation ISO'
+$ServerIsoMinBytes = 5GB    #the ISO is about 7.6 GB; anything smaller is an error page or an unfinished file
+$ServerIsoFreeBytes = 9GB   #free space needed on the drive before starting
+$script:IsoDownload = $null  #the running download: JobId, Temp, Dest, Started, Bytes, Total, State, LastTime, LastBytes, Speed
+$script:IsoError = ''
+$script:IsoCard = $null
+$script:IsoTimer = $null
+
+function Format-GuestDuration([double]$Seconds) {
+    if ($Seconds -lt 90) { return "$([math]::Max(1, [math]::Round($Seconds))) s" }
+    if ($Seconds -lt 5400) { return "$([math]::Round($Seconds / 60)) min" }
+    return "{0:N1} h" -f ($Seconds / 3600)
+}
+function Start-GuestIsoDownload {
+    $existing = Get-ALFGuestServerIso $ServerIsoFolder $ServerIsoMinBytes
+    if ($existing -and [Windows.MessageBox]::Show($window, "$($existing.FullName) is already there.`n`nDownload the Windows Server 2025 evaluation ISO again?", 'Windows Server 2025 ISO', 'YesNo', 'Question') -ne 'Yes') { return }
+    if (-not (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue)) {
+        $script:IsoError = 'BITS is not available here.'
+        Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError Use 'Open page' to download it in the browser and save it in $ServerIsoFolder."
+        return
+    }
+    try {
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($ServerIsoFolder))
+        if ($drive.IsReady -and $drive.AvailableFreeSpace -lt $ServerIsoFreeBytes) {
+            $script:IsoError = "Only $([math]::Round($drive.AvailableFreeSpace / 1GB, 1)) GB free on $($drive.Name); the ISO needs about $([math]::Round($ServerIsoFreeBytes / 1GB)) GB."
+            Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError Free up space and try again."
+            return
+        }
+    }
+    catch { }
+    $name = Resolve-GuestDownloadName $AdminLinks.ServerIso 'WindowsServer2025_SERVER_EVAL_x64FRE_en-us.iso' @('iso')
+    $dest = Join-Path $ServerIsoFolder $name
+    $temp = "$dest.download"
+    try {
+        New-Item -ItemType Directory -Path $ServerIsoFolder -Force -ErrorAction Stop | Out-Null
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        $job = Start-BitsTransfer -Source $AdminLinks.ServerIso -Destination $temp -Asynchronous -Priority Foreground -DisplayName $ServerIsoJobName -ErrorAction Stop
+    }
+    catch {
+        $script:IsoError = "BITS could not start: $($_.Exception.Message)"
+        Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError Use 'Open page' to download it in the browser."
+        return
+    }
+    $script:IsoError = ''
+    $script:IsoDownload = @{ JobId = $job.JobId; Temp = $temp; Dest = $dest; Started = Get-Date; Bytes = [int64]0; Total = [int64]0; State = 'Connecting'; LastTime = $null; LastBytes = [int64]0; Speed = 0.0 }
+    Write-GuestLog "Downloading the Windows Server 2025 evaluation ISO with BITS to $dest"
+}
+function Stop-GuestIsoDownload([string]$Reason) {
+    $dl = $script:IsoDownload
+    if (-not $dl) { return }
+    if (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue) { Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue | Remove-BitsTransfer -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+    $script:IsoDownload = $null
+    Write-GuestLog "Windows Server 2025 evaluation ISO: $Reason"
+}
+#Checks the finished file and gives it its real name
+function Complete-GuestIsoDownload {
+    $dl = $script:IsoDownload
+    $script:IsoDownload = $null
+    $bytes = (Get-Item -LiteralPath $dl.Temp -ErrorAction SilentlyContinue).Length
+    if ($bytes -lt $ServerIsoMinBytes) {
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $script:IsoError = "The download is only $([math]::Round($bytes / 1MB, 1)) MB, so it is a web page, not the ISO."
+        Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError The link is probably out of date - use 'Open page' to download it in the browser and save it in $ServerIsoFolder."
+        return
+    }
+    Move-Item -LiteralPath $dl.Temp -Destination $dl.Dest -Force
+    $script:IsoError = ''
+    Write-GuestLog ("Windows Server 2025 evaluation ISO downloaded ({0:N2} GB in {1:N1} min): {2}" -f ($bytes / 1GB), ((Get-Date) - $dl.Started).TotalMinutes, $dl.Dest)
+}
+#Follows the BITS job: finishes it when transferred, reports errors, keeps the progress and speed for the card
+function Update-GuestIsoDownload {
+    $dl = $script:IsoDownload
+    if (-not $dl) { return }
+    $job = Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue
+    if (-not $job) {
+        $script:IsoDownload = $null
+        $script:IsoError = 'The BITS download disappeared - start it again.'
+        Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError"
+        return
+    }
+    $state = "$($job.JobState)"
+    if ($state -eq 'Transferred') { Complete-BitsTransfer -BitsJob $job; Complete-GuestIsoDownload; return }
+    if ($state -eq 'Error') {
+        $why = "$($job.ErrorDescription)".Trim()
+        Remove-BitsTransfer -BitsJob $job -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $script:IsoDownload = $null
+        $script:IsoError = "BITS stopped: $why"
+        Write-GuestLog "Windows Server 2025 evaluation ISO: $script:IsoError Try again, or use 'Open page' to download it in the browser."
+        return
+    }
+    if ($state -eq 'Suspended') { Resume-BitsTransfer -BitsJob $job -Asynchronous | Out-Null }
+    $dl.State = $state
+    $dl.Bytes = [int64]$job.BytesTransferred
+    $dl.Total = if ($job.BytesTotal -ne [uint64]::MaxValue) { [int64]$job.BytesTotal } else { [int64]0 }
+    #Speed (smoothed), as in Host Console step 2
+    $now = Get-Date
+    if ($dl.LastTime) {
+        $secs = ($now - $dl.LastTime).TotalSeconds
+        if ($secs -gt 0 -and $dl.Bytes -ge $dl.LastBytes) {
+            $instant = ($dl.Bytes - $dl.LastBytes) / $secs
+            $dl.Speed = if ($dl.Speed -gt 0) { 0.7 * $dl.Speed + 0.3 * $instant } else { $instant }
+        }
+    }
+    $dl.LastTime = $now; $dl.LastBytes = $dl.Bytes
+}
+#A BITS download keeps going when the console is closed - pick it up again when it opens
+function Resume-GuestIsoDownload {
+    if (-not (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue)) { return }
+    $job = Get-BitsTransfer -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $ServerIsoJobName | Select-Object -First 1
+    if (-not $job) { return }
+    $temp = "$(@($job.FileList)[0].LocalName)"
+    if ($temp -notlike '*.download') { return }
+    $script:IsoDownload = @{ JobId = $job.JobId; Temp = $temp; Dest = $temp.Substring(0, $temp.Length - '.download'.Length); Started = $job.CreationTime; Bytes = [int64]0; Total = [int64]0; State = "$($job.JobState)"; LastTime = $null; LastBytes = [int64]0; Speed = 0.0 }
+    Write-GuestLog 'Picked up the Windows Server 2025 evaluation ISO download that was already running.'
+}
+#Progress line under the bar, worded like Host Console step 2: 3.10 GB of 7.59 GB - about 4 min left - 18 MB/s
+function Get-GuestIsoProgressText($Download) {
+    if ($Download.State -eq 'TransientError') { return 'Network problem - BITS is retrying.' }
+    if ($Download.Total -le 0) { return 'Connecting...' }
+    $text = "{0:N2} GB of {1:N2} GB" -f ($Download.Bytes / 1GB), ($Download.Total / 1GB)
+    if ($Download.Speed -gt 0) {
+        $text += "   -   about $(Format-GuestDuration (($Download.Total - $Download.Bytes) / $Download.Speed)) left"
+        $text += "   -   {0:N0} MB/s" -f ($Download.Speed / 1MB)
+    }
+    return $text
+}
+function Get-GuestIsoCheck {
+    $dl = $script:IsoDownload
+    if ($dl) {
+        if ($dl.Total -gt 0) { return New-ALFGuestCheck 'Running' ("{0:N0} %" -f (100.0 * $dl.Bytes / $dl.Total)) }
+        return New-ALFGuestCheck 'Running' (Get-GuestIsoProgressText $dl)
+    }
+    $iso = Get-ALFGuestServerIso $ServerIsoFolder $ServerIsoMinBytes
+    if ($iso) { return New-ALFGuestCheck 'Done' ("{0} ({1:N1} GB) in {2}" -f $iso.Name, ($iso.Length / 1GB), $ServerIsoFolder) }
+    if ($script:IsoError) { return New-ALFGuestCheck 'Failed' $script:IsoError }
+    return New-ALFGuestCheck 'NotDone' 'Not downloaded (optional).'
+}
+#Paints card 7: status on the right, button text, progress bar and line; refreshes every second while downloading
+function Update-GuestIsoCard {
+    if (-not $script:IsoCard) { return }
+    Update-GuestIsoDownload
+    $check = Get-GuestIsoCheck
+    Set-GuestCardState $script:IsoCard $check
+    $card = $script:IsoCard
+    if ($check.State -eq 'Running') { $card.status.Text = 'Downloading' }
+    if ($script:IsoDownload) {
+        $card.download.Content = 'Cancel'
+        $card.progress.Visibility = 'Visible'
+        $card.bar.IsIndeterminate = $script:IsoDownload.Total -le 0
+        if ($script:IsoDownload.Total -gt 0) { $card.bar.Value = [math]::Min(100, 100.0 * $script:IsoDownload.Bytes / $script:IsoDownload.Total) }
+        $card.progText.Text = Get-GuestIsoProgressText $script:IsoDownload
+        if ($script:IsoTimer -and -not $script:IsoTimer.IsEnabled) { $script:IsoTimer.Start() }
+    }
+    else {
+        $card.download.Content = 'Download'
+        $card.progress.Visibility = 'Collapsed'
+        if ($script:IsoTimer) { $script:IsoTimer.Stop() }
+    }
+}
+function Invoke-GuestIsoButton {
+    if ($script:IsoDownload) {
+        if ([Windows.MessageBox]::Show($window, 'Stop downloading the Windows Server 2025 evaluation ISO?', 'Windows Server 2025 ISO', 'YesNo', 'Question') -eq 'Yes') { Stop-GuestIsoDownload 'download cancelled.' }
+    }
+    else { Start-GuestIsoDownload }
+    Update-GuestIsoCard
 }
 function Update-GuestDisplayButtons {
     if ($Role -eq 'Node') { return }
@@ -529,6 +705,7 @@ function Refresh-GuestStatus {
     }
     Update-GuestDomainNote
     Update-GuestWacCard
+    Update-GuestIsoCard
 }
 #The Admin console's "Wait until ContosoDC1..." note: yellow until the planned domain answers on the DC, then grey.
 #Only the colour and the status line change; it never enables or disables a step.
@@ -862,8 +1039,8 @@ $NodeDetailsXaml = @'
   </Border>
 </Grid>
 '@
-#Admin cards 4 (Windows Admin Center) and 6 (deployment troubleshooter): numbered in line with the steps.
-#Card 4 has a status on the right for its installer download (Update-GuestWacCard); card 6 has no status.
+#Admin cards 4 (Windows Admin Center), 6 (deployment troubleshooter) and 7 (Server 2025 ISO): numbered in line with the steps.
+#Cards 4 and 7 have a status on the right for their downloads (Update-GuestWacCard, Update-GuestIsoCard); card 6 has no status.
 $AdminWacXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
@@ -916,6 +1093,37 @@ $AdminDeployXaml = @'
 </Border>
 '@
 #Shown after the networking step of the Admin console. Yellow until the domain is detected, then grey (Set-GuestDomainNote).
+#Admin card 7: the Windows Server 2025 evaluation ISO download (Update-GuestIsoCard), like Host Console step 2.
+$AdminIsoXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
+    <Border Name="numBack" Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Download the Windows Server 2025 evaluation ISO" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"
+                 Text="The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with Microsoft's file name."/>
+      <StackPanel Orientation="Horizontal">
+        <Button Name="btnIsoDownload" Content="Download" Width="125" Height="30" HorizontalAlignment="Left"
+                ToolTip="Download the Windows Server 2025 evaluation ISO (64-bit, English) with BITS into C:\ISOimages. It keeps going if you close the console - open it again to see the progress."/>
+        <Button Name="btnIsoPage" Content="Open page" Width="125" Height="30" Margin="8,0,0,0"
+                ToolTip="Open the Windows Server 2025 page of the Microsoft Evaluation Center, to download the ISO in the browser if the link has expired. Save it in C:\ISOimages."/>
+      </StackPanel>
+      <StackPanel Name="isoProgress" Margin="0,6,0,0" Visibility="Collapsed">
+        <ProgressBar Name="isoBar" Height="18" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="isoProgText" Foreground="Gray" FontSize="13" Margin="0,2,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+      <TextBlock Name="status" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="statusDetail" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
 $AdminWaitXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
@@ -1002,6 +1210,16 @@ if ($Role -eq 'Admin') {
     $adminDeploy = Add-GuestInfoCard $AdminDeployXaml
     $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
     $ui.btnDeployTroubleshooter.Add_Click({ Start-GuestDeploymentTroubleshooter })
+    $adminIso = Add-GuestInfoCard $AdminIsoXaml
+    $ui.btnIsoDownload = $adminIso.FindName('btnIsoDownload')
+    $ui.btnIsoPage = $adminIso.FindName('btnIsoPage')
+    $ui.btnIsoDownload.Add_Click({ Invoke-GuestIsoButton })
+    $ui.btnIsoPage.Add_Click({ Open-GuestLink 'the Windows Server 2025 evaluation page' $AdminLinks.ServerIsoPage })
+    $script:IsoCard = @{ numBack = $adminIso.FindName('numBack'); status = $adminIso.FindName('status'); statusDetail = $adminIso.FindName('statusDetail')
+                         download = $ui.btnIsoDownload; progress = $adminIso.FindName('isoProgress'); bar = $adminIso.FindName('isoBar'); progText = $adminIso.FindName('isoProgText') }
+    $script:IsoTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:IsoTimer.Interval = [TimeSpan]::FromSeconds(1)
+    $script:IsoTimer.Add_Tick({ Update-GuestIsoCard })
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
@@ -1024,10 +1242,11 @@ Write-GuestLog 'Status is detected from this guest. Reopen the console after any
 if ($Role -eq 'Admin') {
     Import-Module BitsTransfer -ErrorAction SilentlyContinue
     Resume-GuestWacDownload
+    Resume-GuestIsoDownload
 }
 $work = [Windows.SystemParameters]::WorkArea
 $window.Width = [Math]::Min($window.Width, $work.Width)
 $window.Height = [Math]::Min($window.Height, $work.Height)
 Refresh-GuestStatus
 $timer.Start()
-try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() } }
+try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() }; if ($script:IsoTimer) { $script:IsoTimer.Stop() } }

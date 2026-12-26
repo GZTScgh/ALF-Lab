@@ -243,6 +243,13 @@ $imagePlan = [pscustomobject]@{ Values = @(
 Initialize-ALFImagePlan $imagePlan
 $imageRow = $imagePlan.Values | Where-Object Key -eq 'AzureLocalImageRelease'
 Assert ($imageRow.Description -eq $imageRows[0].Description -and $imageRow.Value -eq '2609' -and $imagePlan.Values.Count -eq 2) 'Plans from 2.1.0 get the keep-Microsoft''s-name ISO help text and keep their release.'
+$linkPlan = [pscustomobject]@{ Values = @([pscustomobject]@{ Key = 'AzureLocalImageRelease'; Value = '2611'; Hint = 'Pick 2601 to 2611 from the list (YYMM). 2611 may not be published yet - if its download fails, use Open page / the Azure portal, or choose 2610.'
+    Description = 'Which Azure Local release image (ISO) ... keeps Microsoft''s file name (AzureLocal-<release>.iso if the name can''t be read); an ISO already in C:\ISO ...' }) }
+Initialize-ALFImagePlan $linkPlan
+Assert ($linkPlan.Values[0].Description -eq $imageRows[0].Description -and $linkPlan.Values[0].Hint -eq $imageRows[0].Hint -and $linkPlan.Values[0].Value -eq '2611' -and $imageRows[0].Description -match 'checks that the link leads to that release''s ISO and stops' -and $imageRows[0].Description -notmatch 'AzureLocal-<release>\.iso') 'Plans before 2.2.10 get the check-the-link help text (no made-up fallback name) and keep their release.'
+$exampleRelease = ((Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'LabValues.example.json') -Raw | ConvertFrom-Json).Values | Where-Object Key -eq 'AzureLocalImageRelease')
+Assert ($exampleRelease.Description -eq $imageRows[0].Description -and $exampleRelease.Hint -eq $imageRows[0].Hint) 'The example plan carries the same release help text as the Planning Console.'
+Assert ($ast.Extent.Text.Contains("Test-ALFRolloutImageLink `$map['AzureLocalImageRelease']") -and $ast.Extent.Text.Contains('Test-ALFAzureLocalIsoLink "https://aka.ms/hcireleaseimage/$Release" $Release 10 1')) 'Roll out scripts checks whether the chosen release''s ISO is published.'
 $targetRow = $imagePlan.Values | Where-Object Key -eq 'TargetSolutionVersion'
 Assert ($targetRow.Description -eq $imageRows[1].Description -and $targetRow.Hint -eq $imageRows[1].Hint -and $targetRow.Value -eq '12.2609.1003.7') 'Older plans get the drop-down help text without the out-of-support examples and keep their version.'
 Assert ($imageRows[1].Description -notmatch '\b12\.260[0-4]\.' -and $ast.Extent.Text.Contains('Name="cmbTargetVersion"') -and $ast.Extent.Text.Contains('Get-ALFTargetSolutionVersionChoices $o.Value')) 'The Planning Console offers the shared version list for the target solution version.'

@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.10   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 01.Host-PrepareDataDisk.ps1
 # Prepares the lab host:
 #   1. Attempts the optional time-zone change (falls back to Eastern Standard Time if anything fails)
@@ -61,7 +61,9 @@ $ServerVhdPage = "https://www.microsoft.com/en-us/evalcenter/download-windows-se
 #       and if $AzureLocalIsoUrl is ever blank this script opens it and waits for you to download the ISO.
 #       The download keeps Microsoft's file name (...LCM.12.<release>.x.y...iso); an ISO
 #       already in C:\ISO with that name for the same release is used as is - it is not
-#       downloaded again. $AzureLocalIso is only used if Microsoft's name can't be read.
+#       downloaded again. Before downloading, the link is checked: if it doesn't lead to that
+#       release's ISO (Microsoft hasn't published it yet), the script stops and says so.
+#       $AzureLocalIso is the name for an ISO you save there yourself.
 $AzureLocalImageRelease = "{{AzureLocalImageRelease}}"   #set in the Lab Builder (2601-2611)
 $AzureLocalIso    = "C:\ISO\AzureLocal-{{AzureLocalImageRelease}}.iso"
 $AzureLocalIsoUrl = "https://aka.ms/hcireleaseimage/{{AzureLocalImageRelease}}"
@@ -297,7 +299,11 @@ if (Test-Path $AzureLocalIso -PathType Leaf) {
     Write-Host "    Found: $AzureLocalIso ($([math]::Round((Get-Item $AzureLocalIso).Length/1GB,1)) GB) - skipping download" -ForegroundColor Yellow
 }
 elseif ($AzureLocalIsoUrl -match '^https://') {
-    $AzureLocalIso = Get-ALFAzureLocalIsoPath $AzureLocalIso $AzureLocalIsoUrl $AzureLocalImageRelease
+    #Check the link first: an unpublished release ends at a web page instead of the ISO
+    $IsoLink = Test-ALFAzureLocalIsoLink $AzureLocalIsoUrl $AzureLocalImageRelease
+    if ($IsoLink.State -ne 'Iso') { throw $IsoLink.Message }
+    $AzureLocalIso = Join-Path (Split-Path $AzureLocalIso -Parent) $IsoLink.Name
+    Write-Host "    $($IsoLink.Message)" -ForegroundColor Cyan
     Write-Host "    Saving as $(Split-Path $AzureLocalIso -Leaf)" -ForegroundColor Cyan
     Get-LabFile -Url $AzureLocalIsoUrl -Destination $AzureLocalIso -Name "Azure Local $AzureLocalImageRelease ISO" -MinSizeGB 3
 }

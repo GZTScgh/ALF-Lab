@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.10   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFLabBuilder.ps1   -   1. ALF Lab Builder - Planning Console
 # A simple window for keeping track of every value the Azure Local lab needs,
 # and "rolling out" the lab scripts with those values filled in.
@@ -23,10 +23,11 @@ param(
     [string]$ValuesFile = (Join-Path $PSScriptRoot "LabValues.json")
 )
 
-$ALFVersion = "2.2.09"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
+$ALFVersion = "2.2.10"   #increment on EVERY change (also LabValues.example.json, VERSION.txt, CHANGELOG.md)
 . (Join-Path $PSScriptRoot 'ALFHostSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestSizing.ps1')
 . (Join-Path $PSScriptRoot 'ALFGuestStatus.ps1')   #shared target solution version list
+. (Join-Path $PSScriptRoot 'ALFNodeSettings.ps1')  #Azure Local image link check at roll-out
 $script:HostSkus = @()
 $script:HostSkuContext = ''
 $script:SizingMode = 'Starter'   #chosen with the three sizing option buttons; saved in LabValues.json
@@ -628,9 +629,9 @@ function Initialize-ALFDomainPlan($Plan) {
 function Get-ALFImagePlanRows {
     [pscustomobject]@{
         Key = 'AzureLocalImageRelease'; Group = '5. Azure Local cluster'; Label = 'Azure Local image release'; Value = '2608'
-        Description = 'Which Azure Local release image (ISO) the host downloads and installs the nodes from, as YYMM: 2608 = August 2026. The host downloads https://aka.ms/hcireleaseimage/<release> to C:\ISO and keeps Microsoft''s file name (AzureLocal-<release>.iso if the name can''t be read); an ISO already in C:\ISO for the same release is used as is. Choose it before Prepare data disk (01) and Create node VMs (10). To move an existing lab to a newer version without a different ISO, set Target solution version below instead.'
+        Description = 'Which Azure Local release image (ISO) the host downloads and installs the nodes from, as YYMM: 2608 = August 2026. The host downloads https://aka.ms/hcireleaseimage/<release> to C:\ISO and keeps Microsoft''s file name; an ISO already in C:\ISO for the same release is used as is. Before downloading, the host checks that the link leads to that release''s ISO and stops if it doesn''t (Microsoft hasn''t published that release''s image yet); Roll out scripts checks it too. Choose it before Prepare data disk (01) and Create node VMs (10). To move an existing lab to a newer version without a different ISO, set Target solution version below instead.'
         Example = '2608'; Pattern = '^2[6-9](0[1-9]|1[0-2])$'
-        Hint = 'Pick 2601 to 2611 from the list (YYMM). 2611 may not be published yet - if its download fails, use Open page / the Azure portal, or choose 2610.'
+        Hint = 'Pick 2601 to 2611 from the list (YYMM). Roll out scripts says whether Microsoft has published that release''s ISO; if not, choose an earlier release.'
         UsedIn = '01.Host-PrepareDataDisk.ps1, 10.Host-CreateNodeVMs.ps1, ALFHostConsole.ps1'
         DifferentFrom = ''; Type = ''; Command = ''; Private = $false
     }
@@ -645,10 +646,13 @@ function Get-ALFImagePlanRows {
 }
 
 function Initialize-ALFImagePlan($Plan) {
-    #Plans from 2.1.0 still describe the ISO as renamed to AzureLocal-<release>.iso - refresh that help text
+    #Plans from 2.1.0 still describe the ISO as renamed to AzureLocal-<release>.iso, and plans before 2.2.10
+    #say that name is used when Microsoft's can't be read - refresh that help text
     $release = @($Plan.Values | Where-Object Key -eq 'AzureLocalImageRelease') | Select-Object -First 1
-    if ($release -and [string]$release.Description -like '*\AzureLocal-<release>.iso; an ISO*') {
-        $release.Description = (Get-ALFImagePlanRows | Where-Object Key -eq 'AzureLocalImageRelease').Description
+    if ($release -and ([string]$release.Description -like '*\AzureLocal-<release>.iso; an ISO*' -or [string]$release.Description -like '*(AzureLocal-<release>.iso if the name can''t be read)*')) {
+        $current = Get-ALFImagePlanRows | Where-Object Key -eq 'AzureLocalImageRelease'
+        $release.Description = $current.Description
+        if ($release.PSObject.Properties['Hint']) { $release.Hint = $current.Hint }
     }
     #Plans saved before 2.2.07 cite unsupported or replaced example versions - refresh that help text
     $target = @($Plan.Values | Where-Object Key -eq 'TargetSolutionVersion') | Select-Object -First 1
@@ -1709,6 +1713,21 @@ function Invoke-Rollout {
         Write-Log "WARNING: these placeholders have no value and were left as-is: $(($unknown.Keys | ForEach-Object { '{{' + $_ + '}}' }) -join ', ')"
     }
     Write-Log "Roll out complete. Copy everything in $out to C:\ISO on the host, then start Launch-ALFHostConsole.cmd there."
+    Test-ALFRolloutImageLink $map['AzureLocalImageRelease']
+}
+
+#After roll-out: says whether Microsoft has published the chosen release's ISO, so an unpublished one is caught
+#here rather than on the host. The host checks the link again before it downloads.
+function Test-ALFRolloutImageLink([string]$Release) {
+    if ($Release -notmatch '^[0-9]{4}$') { return }
+    $window.Cursor = [System.Windows.Input.Cursors]::Wait
+    try { $link = Test-ALFAzureLocalIsoLink "https://aka.ms/hcireleaseimage/$Release" $Release 10 1 }
+    finally { $window.Cursor = $null }
+    switch ($link.State) {
+        'Iso'    { Write-Log $link.Message }
+        'NotIso' { Write-Log "WARNING: $($link.Message)" }
+        default  { Write-Log "Couldn't check the Azure Local $Release image link from this PC - the host checks it again before downloading." }
+    }
 }
 
 function Select-Folder([string]$Start) {

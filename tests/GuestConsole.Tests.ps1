@@ -269,7 +269,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.09'
+$Role = 'Node'; $ALFVersion = '2.2.10'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -389,11 +389,14 @@ finally {
     foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1','08adm.Admin-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
 }
 
-foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminLinks') {
+foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminIsoXaml','AdminLinks') {
     $assign = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
     Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
 }
 Assert ($AdminLinks.WacDownload -eq 'https://aka.ms/DownloadWAC' -and $AdminLinks.WacWhatsNew -match '^https://techcommunity\.microsoft\.com/blog/windows-admin-center-blog/.+/4573651$') 'Admin links open the WAC download and the WAC 2611 virtualization mode announcement.'
+$prepDiskAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '01.Host-PrepareDataDisk.ps1'), [ref]$null, [ref]$null)
+$vhdPage = & ([scriptblock]::Create($prepDiskAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ServerVhdPage' }, $true)[0].Right.Extent.Text))
+Assert ($AdminLinks.ServerIso -eq 'https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us' -and $AdminLinks.ServerIsoPage -eq $vhdPage) 'Step 7 downloads the Evaluation Center''s en-US Server 2025 ISO, from the same page as Host Console step 2''s VHDX.'
 #Build the Admin console's cards with the console's own code and check what lands on the panel
 $buildStart = $source.IndexOf('function Add-GuestInfoCard')
 $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
@@ -414,7 +417,7 @@ $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
     $script:AdminDomainNote = $script:DomainNote
     $script:AdminNoteIndex = $ui.panelTasks.Children.IndexOf($script:DomainNote)
 }
-Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6.'
+Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment|7 Download the Windows Server 2025 evaluation ISO' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6, the Server 2025 ISO card 7.'
 #The domain note: yellow until the domain is detected, then grey; it only changes colour and text, never a step's Run button
 foreach ($name in 'Set-GuestDomainNote', 'Update-GuestDomainNote') {
     . ([scriptblock]::Create($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text))
@@ -448,6 +451,7 @@ Assert (($script:AdminRunCards -join ',') -eq 'AzureCli,Identity,Network,Tools' 
 $adminCards = [ordered]@{
     Wac    = @{ Xaml = $AdminWacXaml; Title = 'Windows Admin Center'; Buttons = 'btnWacWhatsNew', 'btnWacDownload', 'btnWacFolder'; Text = @('Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer.', 'Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server.', 'Download the installer and install WAC A-mode.') }
     Deploy = @{ Xaml = $AdminDeployXaml; Title = 'Monitor the Azure Local deployment'; Buttons = @('btnDeployTroubleshooter'); Text = @('Once a deployment is started, progress of actions on the candidate nodes can be monitored with the "Azure Local Deployment Troubleshooter", which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues.', 'This read-only tool does not change any setup steps.') }
+    Iso    = @{ Xaml = $AdminIsoXaml; Title = 'Download the Windows Server 2025 evaluation ISO'; Buttons = 'btnIsoDownload', 'btnIsoPage'; Text = @('The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with Microsoft''s file name.') }
 }
 foreach ($key in $adminCards.Keys) {
     $spec = $adminCards[$key]
@@ -467,6 +471,9 @@ foreach ($key in $adminCards.Keys) {
     }
     if ($key -eq 'Cli') { Assert ($buttons[0].Content -match 'Azure CLI \(winget\)') 'Azure CLI card installs with winget.' }
     if ($key -eq 'Deploy') { Assert ($buttons[0].Content -eq 'Open deployment troubleshooter' -and "$($buttons[0].ToolTip)" -match 'remoting') 'The deployment card opens the remote deployment troubleshooter.' }
+    if ($key -eq 'Iso') {
+        Assert ($buttons[0].Content -eq 'Download' -and $buttons[1].Content -eq 'Open page' -and "$($buttons[0].ToolTip)" -match 'BITS into C:\\ISOimages' -and $cardRoot.FindName('isoProgress').Visibility -eq 'Collapsed' -and $cardRoot.FindName('isoBar') -and $cardRoot.FindName('isoProgText') -and $cardRoot.FindName('status') -and $cardRoot.FindName('numBack')) 'Card 7 has Download and Open page like Host Console step 2, a hidden progress bar and line, and a status column.'
+    }
     $cardRoot.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
     $cardRoot.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
     foreach ($width in 960, 1236) {
@@ -537,6 +544,66 @@ $wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
         Assert ($script:WacDownload.Dest -eq $dest -and $script:WacLogs[-1] -match 'already running') 'A download still running in BITS is picked up when the console opens again.'
     }
     finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $downloads -Recurse -Force }
+}
+#Step 7 Server 2025 ISO download: BITS is mocked; the card follows the job like Host Console step 2
+$isoStart = $source.IndexOf('#========== ADMIN STEP 7')
+$isoEnd = $source.IndexOf('function Update-GuestDisplayButtons', $isoStart)
+& {
+    . ([scriptblock]::Create($source.Substring($isoStart, $isoEnd - $isoStart)))
+    $ServerIsoMinBytes = 1KB; $ServerIsoFreeBytes = 1KB
+    $ServerIsoFolder = Join-Path ([IO.Path]::GetTempPath()) ('alf-isodl-' + [guid]::NewGuid().ToString('N'))
+    $AdminLinks = @{ ServerIso = 'https://go.microsoft.com/fwlink/?linkid=2345730'; ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025' }
+    $isoRoot = [Windows.Markup.XamlReader]::Parse($AdminIsoXaml)
+    $script:IsoCard = @{ numBack = $isoRoot.FindName('numBack'); status = $isoRoot.FindName('status'); statusDetail = $isoRoot.FindName('statusDetail'); download = $isoRoot.FindName('btnIsoDownload'); progress = $isoRoot.FindName('isoProgress'); bar = $isoRoot.FindName('isoBar'); progText = $isoRoot.FindName('isoProgText') }
+    $script:IsoTimer = $null; $script:Job = $null; $script:IsoLogs = @()
+    $isoName = '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'
+    function Write-GuestLog([string]$Text) { $script:IsoLogs += $Text }
+    function Resolve-GuestDownloadName { param($Url, $Fallback, $Extensions) $script:NameArgs = "$Url|$($Extensions -join ',')"; $isoName }
+    function Start-BitsTransfer { param($Source, $Destination, [switch]$Asynchronous, $Priority, $DisplayName, $ErrorAction) $script:BitsArgs = "$Source|$Destination|$Priority|$DisplayName"; $script:Job = [pscustomobject]@{ JobId = [guid]::NewGuid(); JobState = 'Connecting'; BytesTransferred = 0; BytesTotal = [uint64]::MaxValue; ErrorDescription = ''; DisplayName = $DisplayName; CreationTime = Get-Date; FileList = @([pscustomobject]@{ LocalName = $Destination }) }; $script:Job }
+    function Get-BitsTransfer { param($JobId, $ErrorAction) $script:Job }
+    function Complete-BitsTransfer { param($BitsJob) [IO.File]::WriteAllBytes($script:IsoDownload.Temp, [byte[]]::new($script:JobBytes)); $script:Job = $null }
+    function Remove-BitsTransfer { param($BitsJob, $ErrorAction) $script:Job = $null }
+    function Resume-BitsTransfer { param($BitsJob, [switch]$Asynchronous) }
+    try {
+        $color = { param($brush) $brush.Color.ToString() }
+        Update-GuestIsoCard
+        Assert ($script:IsoCard.status.Text -eq 'Not started' -and $script:IsoCard.statusDetail.Text -eq 'Not downloaded (optional).' -and $script:IsoCard.download.Content -eq 'Download' -and $script:IsoCard.progress.Visibility -eq 'Collapsed') 'Before downloading, step 7 says the ISO is not downloaded.'
+        Invoke-GuestIsoButton
+        $dest = Join-Path $ServerIsoFolder $isoName
+        Assert ((Test-Path -LiteralPath $ServerIsoFolder) -and $script:BitsArgs -eq "https://go.microsoft.com/fwlink/?linkid=2345730|$dest.download|Foreground|ALF: Windows Server 2025 evaluation ISO" -and $script:NameArgs -eq 'https://go.microsoft.com/fwlink/?linkid=2345730|iso' -and $script:IsoCard.status.Text -eq 'Downloading' -and $script:IsoCard.download.Content -eq 'Cancel' -and $script:IsoCard.progress.Visibility -eq 'Visible' -and $script:IsoCard.bar.IsIndeterminate -and $script:IsoCard.progText.Text -eq 'Connecting...') 'Download creates C:\ISOimages, starts a BITS job under Microsoft''s ISO name (.download until complete) and the button becomes Cancel.'
+        $script:Job.JobState = 'Transferring'; $script:Job.BytesTransferred = 1GB; $script:Job.BytesTotal = [uint64]4GB
+        Update-GuestIsoCard
+        $script:IsoDownload.LastTime = (Get-Date).AddSeconds(-10); $script:IsoDownload.Speed = 0.0
+        $script:Job.BytesTransferred = 1GB + 100MB
+        Update-GuestIsoCard
+        Assert ($script:IsoCard.statusDetail.Text -eq '27 %' -and [math]::Round($script:IsoCard.bar.Value) -eq 27 -and -not $script:IsoCard.bar.IsIndeterminate -and $script:IsoCard.progText.Text -match '^1\.10 GB of 4\.00 GB   -   about \d+ (s|min) left   -   \d+ MB/s$') 'While downloading, the card shows the percentage, size, time left and speed like Host Console step 2.'
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
+        Update-GuestIsoCard
+        Assert ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download") -and $script:IsoCard.status.Text -eq 'Done' -and $script:IsoCard.statusDetail.Text -eq "$isoName (0.0 GB) in $ServerIsoFolder" -and (& $color $script:IsoCard.numBack.Background) -eq '#FF107C10' -and $script:IsoCard.download.Content -eq 'Download' -and $script:IsoCard.progress.Visibility -eq 'Collapsed') 'A finished download gets its real name in C:\ISOimages and step 7 turns Done (green number).'
+        Remove-Item -LiteralPath $dest
+        Start-GuestIsoDownload
+        $script:Job.JobState = 'Error'; $script:Job.ErrorDescription = 'The server returned HTTP 404.'
+        Update-GuestIsoCard
+        Assert ($script:IsoCard.status.Text -eq 'Failed' -and $script:IsoCard.statusDetail.Text -eq 'BITS stopped: The server returned HTTP 404.' -and -not $script:IsoDownload -and $script:IsoLogs[-1] -match "Open page") 'A BITS error marks step 7 Failed and points to Open page.'
+        Start-GuestIsoDownload
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 100
+        Update-GuestIsoCard
+        Assert ($script:IsoCard.status.Text -eq 'Failed' -and $script:IsoCard.statusDetail.Text -match 'web page, not the ISO' -and -not (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download")) 'A tiny download is a web page: it is deleted and step 7 says so.'
+        $ServerIsoFreeBytes = [int64]::MaxValue
+        $script:BitsArgs = ''
+        Start-GuestIsoDownload
+        Assert (-not $script:BitsArgs -and $script:IsoError -match '^Only .* GB free on .*; the ISO needs about') 'Without enough free space the download does not start and step 7 says how much is needed.'
+        $ServerIsoFreeBytes = 1KB
+        Start-GuestIsoDownload
+        $script:IsoDownload = $null
+        Resume-GuestIsoDownload
+        Assert ($script:IsoDownload.Dest -eq $dest -and $script:IsoLogs[-1] -match 'already running') 'A download still running in BITS is picked up when the console opens again.'
+        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'older.iso'), [byte[]]::new(2KB))
+        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'partial.iso.download'), [byte[]]::new(4KB))
+        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'tiny.iso'), [byte[]]::new(10))
+        Assert ((Get-ALFGuestServerIso $ServerIsoFolder 1KB).Name -eq 'older.iso' -and $null -eq (Get-ALFGuestServerIso (Join-Path $ServerIsoFolder 'missing') 1KB)) 'Only a complete ISO of at least the minimum size counts; an unfinished .download or a tiny file does not.'
+    }
+    finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $ServerIsoFolder -Recurse -Force -ErrorAction SilentlyContinue }
 }
 foreach ($name in 'Open-GuestLink','Start-GuestDeploymentTroubleshooter') {
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0]
@@ -669,7 +736,8 @@ $ancestors = @(); $node = $imageLoop; while ($node) { $ancestors += $node; $node
 $gate = $ancestors | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] } | Select-Object -First 1
 $outerLoop = $ancestors | Where-Object { $_ -is [Management.Automation.Language.ForEachStatementAst] -and $_.Condition.Extent.Text -eq '$CopyPlan.Keys' } | Select-Object -First 1
 $imagesAssign = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Images' }, $true) | Select-Object -First 1
-Assert ($imageLoop -and $imageLoop.Body.Extent.Text -match 'Copy-ALFGuestImage \$VMName \$Image \$GuestFolder' -and $gate -and $gate.Clauses[0].Item1.Extent.Text -eq '$CopyServerVhd' -and $outerLoop -and $imagesAssign.Right.Extent.Text -match 'GuestImageFiles\[\$VMName\]') 'Each running DC/admin VM gets its own images after its scripts and shortcut, only with -CopyServerVhd.'
+Assert ($imageLoop -and $imageLoop.Body.Extent.Text -match 'Copy-ALFGuestImage \$VMName \$Image \$GuestImageFolder' -and $gate -and $gate.Clauses[0].Item1.Extent.Text -eq '$CopyServerVhd' -and $outerLoop -and $imagesAssign.Right.Extent.Text -match 'GuestImageFiles\[\$VMName\]') 'Each running DC/admin VM gets its own images after its scripts and shortcut, only with -CopyServerVhd.'
+Assert ((Get-ALFTestScriptSetting '05.Host-CopyScriptsToVM.ps1' 'GuestImageFolder') -eq 'C:\VHDimages' -and (Get-ALFTestScriptSetting '05.Host-CopyScriptsToVM.ps1' 'GuestFolder') -eq 'C:\ISO') 'The evaluation VHDX goes into C:\VHDimages in the admin station; the scripts stay in C:\ISO.'
 $copyParam = @($deliveryAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'CopyServerVhd' })
 Assert ($copyParam.Count -eq 1 -and $copyParam[0].StaticType -eq [switch] -and -not $copyParam[0].DefaultValue -and $gate.Clauses.Count -eq 2 -and $gate.Clauses[1].Item2.Extent.Text -match 'tick the box on Host Console step 8') 'The VHDX is optional: script 05 copies it only with -CopyServerVhd (off by default) and says how to ask for it.'
 $fn = $deliveryAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Copy-ALFGuestImage' }, $true)[0]
@@ -686,18 +754,18 @@ function Copy-VMFile {
 }
 try {
     $script:ImageCopyError = $null
-    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\VHDimages' 3>&1)
     $copy = $script:ImageCopies[0]
-    Assert ($script:ImageCopies.Count -eq 1 -and $copy.Name -eq 'ContosoADM1' -and $copy.Source -eq $imageFile -and $copy.Destination -eq ('C:\ISO\' + (Split-Path $imageFile -Leaf)) -and $copy.CreateFullPath -and $copy.FileSource -eq 'Host' -and -not $copy.Force -and $warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Copied to' }).Count -eq 1) 'The VHDX is copied into the VM''s C:\ISO without -Force, so an existing copy is never overwritten.'
+    Assert ($script:ImageCopies.Count -eq 1 -and $copy.Name -eq 'ContosoADM1' -and $copy.Source -eq $imageFile -and $copy.Destination -eq ('C:\VHDimages\' + (Split-Path $imageFile -Leaf)) -and $copy.CreateFullPath -and $copy.FileSource -eq 'Host' -and -not $copy.Force -and $warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Copied to' }).Count -eq 1) 'The VHDX is copied into the VM''s C:\VHDimages (created if needed) without -Force, so an existing copy is never overwritten.'
     $script:ImageCopyError = 'Failed to initiate copying files to the guest: The file exists. (0x80070050)'
     $script:HostMessages.Clear()
-    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
-    Assert ($warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Already in C:\\ISO\\.* - skipped.*interrupted' }).Count -eq 1) 'A VHDX already in the VM is skipped, with a hint for an interrupted copy.'
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\VHDimages' 3>&1)
+    Assert ($warning.Count -eq 0 -and @($script:HostMessages | Where-Object { $_ -match 'Already in C:\\VHDimages\\.* - skipped.*interrupted' }).Count -eq 1) 'A VHDX already in the VM is skipped, with a hint for an interrupted copy.'
     $script:ImageCopyError = 'There is not enough space on the disk. (0x80070070)'
-    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\ISO' 3>&1)
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' $imageFile 'C:\VHDimages' 3>&1)
     Assert ($warning.Count -eq 1 -and "$($warning[0])" -match 'not enough space' -and "$($warning[0])" -match 'free space') 'Other copy failures warn and step 8 carries on.'
     $script:ImageCopies.Clear()
-    $warning = @(Copy-ALFGuestImage 'ContosoADM1' ($imageFile + '.missing') 'C:\ISO' 3>&1)
+    $warning = @(Copy-ALFGuestImage 'ContosoADM1' ($imageFile + '.missing') 'C:\VHDimages' 3>&1)
     Assert ($script:ImageCopies.Count -eq 0 -and "$($warning[0])" -match 'Host Console step 2') 'A VHDX that is not on the host is not copied and points to step 2.'
 } finally {
     foreach ($name in 'Write-Host','Copy-VMFile') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
