@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.10
+﻿# Version: ALF Lab Builder 2.2.11
 # SKU capabilities are scoped to the chosen subscription and region.
 function Initialize-ALFHostSizingPlan($Plan) {
     $hostRow = $Plan.Values | Where-Object Key -eq 'HostVMName' | Select-Object -First 1

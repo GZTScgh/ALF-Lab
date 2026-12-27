@@ -2,12 +2,15 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.10).
+collects a set of changes and stays the same until the next version is started (now 2.2.11).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.10. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.10 is 2210). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.11. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.11 is 2211). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.11
+- Version started (no changes yet).
 
 ## 2.2.10
 - **Admin Station Console step 7: Download the Windows Server 2025 evaluation ISO.** A new optional card, like Host Console step 2 but for the install ISO (about 7.6 GB) instead of the VHDX. **Download** starts a BITS job from the Evaluation Center's en-US ISO link (`https://go.microsoft.com/fwlink/?linkid=2345730`) into `C:\ISOimages` (created if needed) under Microsoft's file name, and becomes **Cancel** while it runs. A progress bar and line show *x GB of y GB - about n min left - n MB/s*; the status shows *Downloading* with a percentage, *Done* with the file name and size, or *Failed* with the reason. It needs about 9 GB free on `C:`; the file is written as `.download` and renamed when complete, and under 5 GB counts as failed. The job keeps going if the console is closed and is picked up when it opens again. If an ISO is already there, **Download** asks first. **Open page** opens the Evaluation Center page.
