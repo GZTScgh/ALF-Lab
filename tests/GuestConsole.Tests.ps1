@@ -269,7 +269,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.11'
+$Role = 'Node'; $ALFVersion = '2.2.12'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -389,7 +389,7 @@ finally {
     foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1','08adm.Admin-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
 }
 
-foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminIsoXaml','AdminLinks') {
+foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminIsoXaml','AdminVhdXaml','AdminLinks') {
     $assign = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
     Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
 }
@@ -397,6 +397,8 @@ Assert ($AdminLinks.WacDownload -eq 'https://aka.ms/DownloadWAC' -and $AdminLink
 $prepDiskAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '01.Host-PrepareDataDisk.ps1'), [ref]$null, [ref]$null)
 $vhdPage = & ([scriptblock]::Create($prepDiskAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ServerVhdPage' }, $true)[0].Right.Extent.Text))
 Assert ($AdminLinks.ServerIso -eq 'https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us' -and $AdminLinks.ServerIsoPage -eq $vhdPage) 'Step 7 downloads the Evaluation Center''s en-US Server 2025 ISO, from the same page as Host Console step 2''s VHDX.'
+$vhdUrl = & ([scriptblock]::Create($prepDiskAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ServerVhdUrl' }, $true)[0].Right.Extent.Text))
+Assert ($AdminLinks.ServerVhd -eq $vhdUrl) 'Step 8 downloads the VHDX from the same link as Host Console step 2.'
 #Build the Admin console's cards with the console's own code and check what lands on the panel
 $buildStart = $source.IndexOf('function Add-GuestInfoCard')
 $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
@@ -405,8 +407,10 @@ $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
     $DCName = 'ContosoDC1'; $AdminStationName = 'ContosoADM1'; $DomainName = 'contosolab.local'
     $Tasks = @(Get-GuestTasks Admin)
     $script:Cards = @{}
+    $GuestImages = [ordered]@{ Iso = @{}; Vhd = @{} }
     $ui = @{ panelTasks = [Windows.Controls.StackPanel]::new() }
     . ([scriptblock]::Create($source.Substring($buildStart, $buildEnd - $buildStart)))
+    $script:AdminImageCards = $GuestImages
     $script:AdminPanelItems = @($ui.panelTasks.Children | ForEach-Object {
         $num = $_.FindName('num'); $title = $_.FindName('title'); $text = $_.FindName('text')
         $heading = if ($title) { $title.Text } elseif ($text) { 'NOTE' } else { @($_.Child.Children[1].Children)[0].Text }
@@ -417,7 +421,9 @@ $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
     $script:AdminDomainNote = $script:DomainNote
     $script:AdminNoteIndex = $ui.panelTasks.Children.IndexOf($script:DomainNote)
 }
-Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment|7 Download the Windows Server 2025 evaluation ISO' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6, the Server 2025 ISO card 7.'
+Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment|7 Download the Windows Server 2025 evaluation .ISO file|8 Download/verify the Windows Server 2025 evaluation .VHDX file' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6, the Server 2025 ISO card 7, the VHDX card 8.'
+$vhdCard = $script:AdminImageCards.Vhd.Card; $isoCard = $script:AdminImageCards.Iso.Card
+Assert ($vhdCard.download.Name -eq 'btnVhdDownload' -and $vhdCard.fileName.Name -eq 'vhdFileName' -and $vhdCard.progress.Name -eq 'vhdProgress' -and $vhdCard.bar.Name -eq 'vhdBar' -and $vhdCard.progText.Name -eq 'vhdProgText' -and $vhdCard.statusDetail -and $isoCard.download.Name -eq 'btnIsoDownload' -and $isoCard.fileName.Name -eq 'isoFileName' -and $isoCard.bar.Name -eq 'isoBar' -and $script:AdminImageCards.Vhd.Timer.Interval.TotalSeconds -eq 1) 'Cards 7 and 8 are wired the same way: their own download button, file name in the text, progress bar and one-second timer.'
 #The domain note: yellow until the domain is detected, then grey; it only changes colour and text, never a step's Run button
 foreach ($name in 'Set-GuestDomainNote', 'Update-GuestDomainNote') {
     . ([scriptblock]::Create($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0].Extent.Text))
@@ -448,16 +454,19 @@ $refreshBody = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.F
 $noteFns = @('Set-GuestDomainNote', 'Update-GuestDomainNote' | ForEach-Object { $fnName = $_; $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)[0].Extent.Text }) -join "`n"
 Assert ($refreshBody.Contains('Update-GuestDomainNote') -and $noteFns -notmatch 'IsEnabled|RunAllowed|\.run\b') 'Each refresh rechecks the domain, and the note code never touches a Run button.'
 Assert (($script:AdminRunCards -join ',') -eq 'AzureCli,Identity,Network,Tools' -and $script:AdminCliRow.script.Text -eq '08adm.Admin-InstallAzureCli.ps1' -and $script:AdminCliRow.run.Content -eq 'Run' -and $script:AdminCliRow.open.Content -eq 'Open script') 'Azure CLI is a normal step card: Run and Open script on the right, its script named below the text.'
+#The text a TextBlock shows; .Text is empty when it is built from Runs (cards 7 and 8 put the file name in a Run)
+function Get-TestPlainText($TextBlock) { return (@($TextBlock.Inlines) | ForEach-Object { $_.Text }) -join '' }
 $adminCards = [ordered]@{
     Wac    = @{ Xaml = $AdminWacXaml; Title = 'Windows Admin Center'; Buttons = 'btnWacWhatsNew', 'btnWacDownload', 'btnWacFolder'; Text = @('Windows Admin Center v2611 brings WAC A-mode and WAC V-mode together in the same installer.', 'Only WAC A-mode is intended for use with Azure Local. WAC V-mode is exclusively designed for use with Hyper-V failover clusters running in Windows Server.', 'Download the installer and install WAC A-mode.') }
     Deploy = @{ Xaml = $AdminDeployXaml; Title = 'Monitor the Azure Local deployment'; Buttons = @('btnDeployTroubleshooter'); Text = @('Once a deployment is started, progress of actions on the candidate nodes can be monitored with the "Azure Local Deployment Troubleshooter", which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues.', 'This read-only tool does not change any setup steps.') }
-    Iso    = @{ Xaml = $AdminIsoXaml; Title = 'Download the Windows Server 2025 evaluation ISO'; Buttons = 'btnIsoDownload', 'btnIsoPage'; Text = @('The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with Microsoft''s file name.') }
+    Iso    = @{ Xaml = $AdminIsoXaml; Title = 'Download the Windows Server 2025 evaluation .ISO file'; Buttons = 'btnIsoDownload', 'btnIsoPage', 'btnIsoFolder'; Text = @('The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with the published file name: ') }
+    Vhd    = @{ Xaml = $AdminVhdXaml; Title = 'Download/verify the Windows Server 2025 evaluation .VHDX file'; Buttons = 'btnVhdDownload', 'btnVhdPage', 'btnVhdFolder', 'btnVhdShare'; Text = @('The Windows Server 2025 evaluation install image (VHDX, about 10.8 GB). Saved to C:\VHDimages with the published file name: ') }
 }
 foreach ($key in $adminCards.Keys) {
     $spec = $adminCards[$key]
     $cardRoot = [Windows.Markup.XamlReader]::Parse($spec.Xaml)
     $content = $cardRoot.Child.Children[1].Children
-    $texts = @($content | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text)
+    $texts = @($content | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { Get-TestPlainText $_ })
     $buttons = @($spec.Buttons | ForEach-Object { $cardRoot.FindName($_) })
     Assert ($cardRoot.FindName('num') -and $texts[0] -eq $spec.Title -and (($texts | Select-Object -Skip 1) -join '|') -eq ($spec.Text -join '|') -and @($buttons | Where-Object { -not $_ }).Count -eq 0) "Admin card '$($spec.Title)' has its number, title, text and buttons."
     if ($key -eq 'Wac') {
@@ -472,7 +481,10 @@ foreach ($key in $adminCards.Keys) {
     if ($key -eq 'Cli') { Assert ($buttons[0].Content -match 'Azure CLI \(winget\)') 'Azure CLI card installs with winget.' }
     if ($key -eq 'Deploy') { Assert ($buttons[0].Content -eq 'Open deployment troubleshooter' -and "$($buttons[0].ToolTip)" -match 'remoting') 'The deployment card opens the remote deployment troubleshooter.' }
     if ($key -eq 'Iso') {
-        Assert ($buttons[0].Content -eq 'Download' -and $buttons[1].Content -eq 'Open page' -and "$($buttons[0].ToolTip)" -match 'BITS into C:\\ISOimages' -and $cardRoot.FindName('isoProgress').Visibility -eq 'Collapsed' -and $cardRoot.FindName('isoBar') -and $cardRoot.FindName('isoProgText') -and $cardRoot.FindName('status') -and $cardRoot.FindName('numBack')) 'Card 7 has Download and Open page like Host Console step 2, a hidden progress bar and line, and a status column.'
+        Assert ((($buttons | ForEach-Object Content) -join '|') -eq 'Download|Open page|Open C:\ISOimages' -and "$($buttons[0].ToolTip)" -match 'BITS into C:\\ISOimages' -and $cardRoot.FindName('isoFileName') -is [Windows.Documents.Run] -and $cardRoot.FindName('isoProgress').Visibility -eq 'Collapsed' -and $cardRoot.FindName('isoBar') -and $cardRoot.FindName('isoProgText') -and $cardRoot.FindName('status') -and $cardRoot.FindName('numBack')) 'Card 7 has Download, Open page and Open C:\ISOimages, the file name at the end of its text, a hidden progress bar and line, and a status column.'
+    }
+    if ($key -eq 'Vhd') {
+        Assert ((($buttons | ForEach-Object Content) -join '|') -eq 'Download|Open page|Open C:\VHDimages|Create C:\VHDimages share' -and "$($buttons[3].ToolTip)" -match 'Authenticated Users can read it, Administrators have full control' -and $cardRoot.FindName('vhdFileName') -is [Windows.Documents.Run] -and $cardRoot.FindName('vhdProgress').Visibility -eq 'Collapsed' -and [Windows.Controls.Grid]::GetColumn($cardRoot.FindName('status').Parent) -eq 2) 'Card 8 looks like card 7 plus Create C:\VHDimages share: the same buttons, file name in the text, hidden progress bar and status column on the right.'
     }
     $cardRoot.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
     $cardRoot.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]15)
@@ -545,65 +557,136 @@ $wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
     }
     finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $downloads -Recurse -Force }
 }
-#Step 7 Server 2025 ISO download: BITS is mocked; the card follows the job like Host Console step 2
-$isoStart = $source.IndexOf('#========== ADMIN STEP 7')
-$isoEnd = $source.IndexOf('function Update-GuestDisplayButtons', $isoStart)
+#Steps 7 and 8, Server 2025 ISO and VHDX downloads: BITS is mocked; the cards follow the job like Host Console step 2
+$imageStart = $source.IndexOf('#========== ADMIN STEPS 7 AND 8')
+$imageEnd = $source.IndexOf('function Update-GuestDisplayButtons', $imageStart)
 & {
-    . ([scriptblock]::Create($source.Substring($isoStart, $isoEnd - $isoStart)))
-    $ServerIsoMinBytes = 1KB; $ServerIsoFreeBytes = 1KB
-    $ServerIsoFolder = Join-Path ([IO.Path]::GetTempPath()) ('alf-isodl-' + [guid]::NewGuid().ToString('N'))
-    $AdminLinks = @{ ServerIso = 'https://go.microsoft.com/fwlink/?linkid=2345730'; ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025' }
+    $AdminLinks = @{ ServerIso = 'https://go.microsoft.com/fwlink/?linkid=2345730'; ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'; ServerVhd = 'https://go.microsoft.com/fwlink/?linkid=2345826' }
+    . ([scriptblock]::Create($source.Substring($imageStart, $imageEnd - $imageStart)))
+    Assert ($GuestImages.Iso.Folder -eq 'C:\ISOimages' -and $GuestImages.Vhd.Folder -eq 'C:\VHDimages' -and $GuestImages.Vhd.Extension -eq 'vhdx' -and $GuestImages.Vhd.Url -eq $AdminLinks.ServerVhd -and $VhdShareName -eq 'VHDimages') 'Step 7 saves the ISO in C:\ISOimages; step 8 the VHDX in C:\VHDimages (where Host Console step 8 copies it), shared as VHDimages.'
+    $iso = $GuestImages.Iso
+    $iso.MinBytes = 1KB; $iso.FreeBytes = 1KB
+    $iso.Folder = Join-Path ([IO.Path]::GetTempPath()) ('alf-isodl-' + [guid]::NewGuid().ToString('N'))
     $isoRoot = [Windows.Markup.XamlReader]::Parse($AdminIsoXaml)
-    $script:IsoCard = @{ numBack = $isoRoot.FindName('numBack'); status = $isoRoot.FindName('status'); statusDetail = $isoRoot.FindName('statusDetail'); download = $isoRoot.FindName('btnIsoDownload'); progress = $isoRoot.FindName('isoProgress'); bar = $isoRoot.FindName('isoBar'); progText = $isoRoot.FindName('isoProgText') }
-    $script:IsoTimer = $null; $script:Job = $null; $script:IsoLogs = @()
+    $iso.Card = @{ numBack = $isoRoot.FindName('numBack'); status = $isoRoot.FindName('status'); statusDetail = $isoRoot.FindName('statusDetail'); download = $isoRoot.FindName('btnIsoDownload'); fileName = $isoRoot.FindName('isoFileName'); progress = $isoRoot.FindName('isoProgress'); bar = $isoRoot.FindName('isoBar'); progText = $isoRoot.FindName('isoProgText') }
+    $script:Job = $null; $script:ImageLogs = @()
     $isoName = '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'
-    function Write-GuestLog([string]$Text) { $script:IsoLogs += $Text }
-    function Resolve-GuestDownloadName { param($Url, $Fallback, $Extensions) $script:NameArgs = "$Url|$($Extensions -join ',')"; $isoName }
+    $script:DownloadName = $isoName
+    function Write-GuestLog([string]$Text) { $script:ImageLogs += $Text }
+    function Resolve-GuestDownloadName { param($Url, $Fallback, $Extensions) $script:NameArgs = "$Url|$($Extensions -join ',')"; $script:DownloadName }
     function Start-BitsTransfer { param($Source, $Destination, [switch]$Asynchronous, $Priority, $DisplayName, $ErrorAction) $script:BitsArgs = "$Source|$Destination|$Priority|$DisplayName"; $script:Job = [pscustomobject]@{ JobId = [guid]::NewGuid(); JobState = 'Connecting'; BytesTransferred = 0; BytesTotal = [uint64]::MaxValue; ErrorDescription = ''; DisplayName = $DisplayName; CreationTime = Get-Date; FileList = @([pscustomobject]@{ LocalName = $Destination }) }; $script:Job }
     function Get-BitsTransfer { param($JobId, $ErrorAction) $script:Job }
-    function Complete-BitsTransfer { param($BitsJob) [IO.File]::WriteAllBytes($script:IsoDownload.Temp, [byte[]]::new($script:JobBytes)); $script:Job = $null }
+    function Complete-BitsTransfer { param($BitsJob) [IO.File]::WriteAllBytes($script:Job.FileList[0].LocalName, [byte[]]::new($script:JobBytes)); $script:Job = $null }
     function Remove-BitsTransfer { param($BitsJob, $ErrorAction) $script:Job = $null }
     function Resume-BitsTransfer { param($BitsJob, [switch]$Asynchronous) }
+    function Start-Process { param($FilePath, $ArgumentList, $ErrorAction) $script:Opened = "$FilePath $ArgumentList" }
+    $vhd = $GuestImages.Vhd
     try {
         $color = { param($brush) $brush.Color.ToString() }
-        Update-GuestIsoCard
-        Assert ($script:IsoCard.status.Text -eq 'Not started' -and $script:IsoCard.statusDetail.Text -eq 'Not downloaded (optional).' -and $script:IsoCard.download.Content -eq 'Download' -and $script:IsoCard.progress.Visibility -eq 'Collapsed') 'Before downloading, step 7 says the ISO is not downloaded.'
-        Invoke-GuestIsoButton
-        $dest = Join-Path $ServerIsoFolder $isoName
-        Assert ((Test-Path -LiteralPath $ServerIsoFolder) -and $script:BitsArgs -eq "https://go.microsoft.com/fwlink/?linkid=2345730|$dest.download|Foreground|ALF: Windows Server 2025 evaluation ISO" -and $script:NameArgs -eq 'https://go.microsoft.com/fwlink/?linkid=2345730|iso' -and $script:IsoCard.status.Text -eq 'Downloading' -and $script:IsoCard.download.Content -eq 'Cancel' -and $script:IsoCard.progress.Visibility -eq 'Visible' -and $script:IsoCard.bar.IsIndeterminate -and $script:IsoCard.progText.Text -eq 'Connecting...') 'Download creates C:\ISOimages, starts a BITS job under Microsoft''s ISO name (.download until complete) and the button becomes Cancel.'
+        $isoText = $isoRoot.FindName('isoText')
+        Update-GuestImageCard $iso
+        Assert ($iso.Card.status.Text -eq 'Not started' -and $iso.Card.statusDetail.Text -ceq "Folder $($iso.Folder): missing`nServer 2025 ISO: missing" -and (Get-TestPlainText $isoText) -ceq "The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with the published file name: $isoName" -and $iso.Card.download.Content -eq 'Download' -and $iso.Card.progress.Visibility -eq 'Collapsed') 'Before downloading, step 7 shows the published file name in its text and Folder/ISO missing on the right.'
+        $script:ImageLogs = @(); $script:Opened = $null
+        Open-GuestImageFolder $iso
+        Assert (-not $script:Opened -and $script:ImageLogs[-1] -match "doesn't exist yet - Download creates it\.$") 'Open C:\ISOimages explains when the folder does not exist yet.'
+        Invoke-GuestImageButton $iso
+        $dest = Join-Path $iso.Folder $isoName
+        Assert ((Test-Path -LiteralPath $iso.Folder) -and $script:BitsArgs -eq "https://go.microsoft.com/fwlink/?linkid=2345730|$dest.download|Foreground|ALF: Windows Server 2025 evaluation ISO" -and $script:NameArgs -eq 'https://go.microsoft.com/fwlink/?linkid=2345730|iso' -and $iso.Card.status.Text -eq 'Downloading' -and $iso.Card.statusDetail.Text -ceq "Folder $($iso.Folder): created`nServer 2025 ISO: downloading" -and $iso.Card.download.Content -eq 'Cancel' -and $iso.Card.progress.Visibility -eq 'Visible' -and $iso.Card.bar.IsIndeterminate -and $iso.Card.progText.Text -eq 'Connecting...') 'Download creates C:\ISOimages, starts a BITS job under Microsoft''s ISO name (.download until complete) and the button becomes Cancel.'
+        Open-GuestImageFolder $iso
+        Assert ($script:Opened -eq "explorer.exe `"$($iso.Folder)`"") 'Open C:\ISOimages opens the folder in File Explorer.'
         $script:Job.JobState = 'Transferring'; $script:Job.BytesTransferred = 1GB; $script:Job.BytesTotal = [uint64]4GB
-        Update-GuestIsoCard
-        $script:IsoDownload.LastTime = (Get-Date).AddSeconds(-10); $script:IsoDownload.Speed = 0.0
+        Update-GuestImageCard $iso
+        $iso.Download.LastTime = (Get-Date).AddSeconds(-10); $iso.Download.Speed = 0.0
         $script:Job.BytesTransferred = 1GB + 100MB
-        Update-GuestIsoCard
-        Assert ($script:IsoCard.statusDetail.Text -eq '27 %' -and [math]::Round($script:IsoCard.bar.Value) -eq 27 -and -not $script:IsoCard.bar.IsIndeterminate -and $script:IsoCard.progText.Text -match '^1\.10 GB of 4\.00 GB   -   about \d+ (s|min) left   -   \d+ MB/s$') 'While downloading, the card shows the percentage, size, time left and speed like Host Console step 2.'
+        Update-GuestImageCard $iso
+        Assert ($iso.Card.statusDetail.Text -ceq "Folder $($iso.Folder): created`nServer 2025 ISO: downloading 27 %" -and [math]::Round($iso.Card.bar.Value) -eq 27 -and -not $iso.Card.bar.IsIndeterminate -and $iso.Card.progText.Text -match '^1\.10 GB of 4\.00 GB   -   about \d+ (s|min) left   -   \d+ MB/s$') 'While downloading, the card shows the percentage, size, time left and speed like Host Console step 2.'
         $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
-        Update-GuestIsoCard
-        Assert ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download") -and $script:IsoCard.status.Text -eq 'Done' -and $script:IsoCard.statusDetail.Text -eq "$isoName (0.0 GB) in $ServerIsoFolder" -and (& $color $script:IsoCard.numBack.Background) -eq '#FF107C10' -and $script:IsoCard.download.Content -eq 'Download' -and $script:IsoCard.progress.Visibility -eq 'Collapsed') 'A finished download gets its real name in C:\ISOimages and step 7 turns Done (green number).'
+        Update-GuestImageCard $iso
+        Assert ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download") -and $iso.Card.status.Text -eq 'Done' -and $iso.Card.statusDetail.Text -ceq "Folder $($iso.Folder): created`nServer 2025 ISO: created" -and $iso.Card.fileName.Text -eq $isoName -and (& $color $iso.Card.numBack.Background) -eq '#FF107C10' -and $iso.Card.download.Content -eq 'Download' -and $iso.Card.download.IsEnabled -and $iso.Card.progress.Visibility -eq 'Collapsed') 'A finished download gets its real name in C:\ISOimages and step 7 turns Done (green number); Download stays available.'
         Remove-Item -LiteralPath $dest
-        Start-GuestIsoDownload
+        Start-GuestImageDownload $iso
         $script:Job.JobState = 'Error'; $script:Job.ErrorDescription = 'The server returned HTTP 404.'
-        Update-GuestIsoCard
-        Assert ($script:IsoCard.status.Text -eq 'Failed' -and $script:IsoCard.statusDetail.Text -eq 'BITS stopped: The server returned HTTP 404.' -and -not $script:IsoDownload -and $script:IsoLogs[-1] -match "Open page") 'A BITS error marks step 7 Failed and points to Open page.'
-        Start-GuestIsoDownload
+        Update-GuestImageCard $iso
+        Assert ($iso.Card.status.Text -eq 'Failed' -and $iso.Card.statusDetail.Text -ceq "Folder $($iso.Folder): created`nServer 2025 ISO: failed - see the log" -and $iso.Error -eq 'BITS stopped: The server returned HTTP 404.' -and -not $iso.Download -and $script:ImageLogs[-1] -match "HTTP 404.*Open page") 'A BITS error marks step 7 Failed; the log has the reason and points to Open page.'
+        Start-GuestImageDownload $iso
         $script:Job.JobState = 'Transferred'; $script:JobBytes = 100
-        Update-GuestIsoCard
-        Assert ($script:IsoCard.status.Text -eq 'Failed' -and $script:IsoCard.statusDetail.Text -match 'web page, not the ISO' -and -not (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download")) 'A tiny download is a web page: it is deleted and step 7 says so.'
-        $ServerIsoFreeBytes = [int64]::MaxValue
+        Update-GuestImageCard $iso
+        Assert ($iso.Card.status.Text -eq 'Failed' -and $iso.Error -match 'web page, not the ISO' -and -not (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath "$dest.download")) 'A tiny download is a web page: it is deleted and step 7 says so.'
+        $iso.FreeBytes = [int64]::MaxValue
         $script:BitsArgs = ''
-        Start-GuestIsoDownload
-        Assert (-not $script:BitsArgs -and $script:IsoError -match '^Only .* GB free on .*; the ISO needs about') 'Without enough free space the download does not start and step 7 says how much is needed.'
-        $ServerIsoFreeBytes = 1KB
-        Start-GuestIsoDownload
-        $script:IsoDownload = $null
-        Resume-GuestIsoDownload
-        Assert ($script:IsoDownload.Dest -eq $dest -and $script:IsoLogs[-1] -match 'already running') 'A download still running in BITS is picked up when the console opens again.'
-        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'older.iso'), [byte[]]::new(2KB))
-        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'partial.iso.download'), [byte[]]::new(4KB))
-        [IO.File]::WriteAllBytes((Join-Path $ServerIsoFolder 'tiny.iso'), [byte[]]::new(10))
-        Assert ((Get-ALFGuestServerIso $ServerIsoFolder 1KB).Name -eq 'older.iso' -and $null -eq (Get-ALFGuestServerIso (Join-Path $ServerIsoFolder 'missing') 1KB)) 'Only a complete ISO of at least the minimum size counts; an unfinished .download or a tiny file does not.'
+        Start-GuestImageDownload $iso
+        Assert (-not $script:BitsArgs -and $iso.Error -match '^Only .* GB free on .*; the ISO needs about') 'Without enough free space the download does not start and step 7 says how much is needed.'
+        $iso.FreeBytes = 1KB
+        Start-GuestImageDownload $iso
+        $iso.Download = $null
+        Resume-GuestImageDownload $iso
+        Assert ($iso.Download.Dest -eq $dest -and $script:ImageLogs[-1] -match 'already running') 'A download still running in BITS is picked up when the console opens again.'
+        Stop-GuestImageDownload $iso 'test'
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'older.iso'), [byte[]]::new(2KB))
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'partial.iso.download'), [byte[]]::new(4KB))
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'tiny.iso'), [byte[]]::new(10))
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'other.vhdx'), [byte[]]::new(8KB))
+        Assert ((Get-ALFGuestImageFile $iso.Folder 'iso' 1KB).Name -eq 'older.iso' -and (Get-ALFGuestImageFile $iso.Folder 'vhdx' 1KB).Name -eq 'other.vhdx' -and $null -eq (Get-ALFGuestImageFile (Join-Path $iso.Folder 'missing') 'iso' 1KB)) 'Only a complete image with the right extension and at least the minimum size counts; an unfinished .download or a tiny file does not.'
+
+        #Step 8: the VHDX in C:\VHDimages and the VHDimages share. The SMB cmdlets are mocked.
+        $vhd.MinBytes = 1KB; $vhd.FreeBytes = 1KB
+        $vhd.Folder = Join-Path ([IO.Path]::GetTempPath()) ('alfv' + [guid]::NewGuid().ToString('N').Substring(0, 8))   #short: the VHDX name is 99 characters
+        $vhdRoot = [Windows.Markup.XamlReader]::Parse($AdminVhdXaml)
+        $vhd.Card = @{ numBack = $vhdRoot.FindName('numBack'); status = $vhdRoot.FindName('status'); statusDetail = $vhdRoot.FindName('statusDetail'); download = $vhdRoot.FindName('btnVhdDownload'); fileName = $vhdRoot.FindName('vhdFileName'); progress = $vhdRoot.FindName('vhdProgress'); bar = $vhdRoot.FindName('vhdBar'); progText = $vhdRoot.FindName('vhdProgText') }
+        $vhdButtons = @('btnVhdDownload', 'btnVhdPage', 'btnVhdFolder', 'btnVhdShare' | ForEach-Object { $vhdRoot.FindName($_) })
+        $readers = Get-GuestAccountName 'S-1-5-11'; $admins = Get-GuestAccountName 'S-1-5-32-544'
+        $unc = "\\$env:COMPUTERNAME\VHDimages"
+        $global:SmbShare = $null; $global:SmbAccess = @(); $global:SmbCalls = @()
+        function Get-SmbShare { param($Name, $ErrorAction) $global:SmbShare }
+        function Get-SmbShareAccess { param($Name, $ErrorAction) $global:SmbAccess }
+        function New-SmbShare { param($Name, $Path, $ReadAccess, $FullAccess, $Description, $ErrorAction)
+            $global:SmbCalls += "New|$Name|$Path|$ReadAccess|$FullAccess"
+            $global:SmbShare = [pscustomobject]@{ Name = $Name; Path = $Path }
+            $global:SmbAccess = @([pscustomobject]@{ AccountName = $ReadAccess; AccessControlType = 'Allow'; AccessRight = 'Read' }, [pscustomobject]@{ AccountName = $FullAccess; AccessControlType = 'Allow'; AccessRight = 'Full' }) }
+        function Grant-SmbShareAccess { param($Name, $AccountName, $AccessRight, [switch]$Force, $ErrorAction)
+            $global:SmbCalls += "Grant|$Name|$AccountName|$AccessRight"
+            $global:SmbAccess += [pscustomobject]@{ AccountName = $AccountName; AccessControlType = 'Allow'; AccessRight = $AccessRight } }
+        $vhdName = '26100.1742.amd64fre.ge_release_svc_refresh.240906-0331_server_serverdatacentereval_en-us.vhdx'
+        $allEnabled = { @($vhdButtons | Where-Object { -not $_.IsEnabled }).Count -eq 0 }
+        Update-GuestImageCard $vhd
+        Assert ($vhd.Card.status.Text -eq 'Not started' -and $vhd.Card.statusDetail.Text -ceq "Folder $($vhd.Folder): missing`nServer 2025 VHDX: missing`nShare ${unc}: missing" -and (Get-TestPlainText $vhdRoot.FindName('vhdText')) -ceq "The Windows Server 2025 evaluation install image (VHDX, about 10.8 GB). Saved to C:\VHDimages with the published file name: $vhdName" -and (& $allEnabled)) 'Before anything, step 8 shows the published VHDX name in its text and Folder/VHDX/Share missing on the right, like step 7.'
+        [void](New-Item -ItemType Directory -Path $vhd.Folder)
+        [IO.File]::WriteAllBytes((Join-Path $vhd.Folder $vhdName), [byte[]]::new(2KB))
+        Update-GuestImageCard $vhd
+        Assert ($vhd.Card.status.Text -eq 'Not started' -and $vhd.Card.statusDetail.Text -ceq "Folder $($vhd.Folder): created`nServer 2025 VHDX: created`nShare ${unc}: missing" -and $vhd.Card.fileName.Text -eq $vhdName -and (& $allEnabled)) 'A VHDX already copied in by the Host Console shows as created; all buttons stay available.'
+        New-GuestVhdShare
+        Assert (($global:SmbCalls -join ';') -eq "New|VHDimages|$($vhd.Folder)|$readers|$admins" -and $vhd.Card.status.Text -eq 'Done' -and $vhd.Card.statusDetail.Text -ceq "Folder $($vhd.Folder): created`nServer 2025 VHDX: created`nShare ${unc}: created" -and (& $color $vhd.Card.numBack.Background) -eq '#FF107C10' -and (& $allEnabled) -and $script:ImageLogs[-1] -match "^Created the share .*$([regex]::Escape($readers)) can read, $([regex]::Escape($admins)) have full control") 'Create share shares C:\VHDimages as VHDimages (Authenticated Users read, Administrators full control); with the VHDX there step 8 is Done and the buttons stay available.'
+        New-GuestVhdShare
+        Assert ($global:SmbCalls.Count -eq 1 -and $script:ImageLogs[-1] -match 'already set up') 'Create share on a share that is already set up changes nothing and says so.'
+        $global:SmbCalls = @()
+        $global:SmbAccess = @($global:SmbAccess | Where-Object AccessRight -eq 'Full')
+        Update-GuestImageCard $vhd
+        Assert ($vhd.Card.status.Text -eq 'Needs attention' -and $vhd.Card.statusDetail.Text -match "`nShare $([regex]::Escape($unc)): created, access incomplete$") 'A share that Authenticated Users cannot read needs attention.'
+        New-GuestVhdShare
+        Assert (($global:SmbCalls -join ';') -eq "Grant|VHDimages|$readers|Read" -and $vhd.Card.status.Text -eq 'Done') 'Create share on an existing share only adds the missing access.'
+        $global:SmbCalls = @()
+        $global:SmbShare = [pscustomobject]@{ Name = 'VHDimages'; Path = 'D:\Other' }
+        Update-GuestImageCard $vhd
+        Assert ($vhd.Card.status.Text -eq 'Needs attention' -and $vhd.Card.statusDetail.Text -match 'Share .*: used for D:\\Other$') 'A VHDimages share of another folder needs attention.'
+        New-GuestVhdShare
+        Assert ($global:SmbCalls.Count -eq 0 -and $vhd.Card.status.Text -eq 'Failed' -and $vhd.Card.statusDetail.Text -match 'Share .*: failed - see the log$' -and $script:ImageLogs[-1] -match 'Could not create the share: .*\(D:\\Other\).*Remove-SmbShare -Name VHDimages') 'Create share does not take over another folder''s share; it fails and the log says how to remove it.'
+        $script:VhdShareError = ''
+        $global:SmbShare = $null
+        Remove-Item -LiteralPath (Join-Path $vhd.Folder $vhdName)
+        $script:DownloadName = $vhdName
+        Invoke-GuestImageButton $vhd
+        $vhdDest = Join-Path $vhd.Folder $vhdName
+        Assert ($script:BitsArgs -eq "https://go.microsoft.com/fwlink/?linkid=2345826|$vhdDest.download|Foreground|ALF: Windows Server 2025 evaluation VHDX" -and $script:NameArgs -eq 'https://go.microsoft.com/fwlink/?linkid=2345826|vhdx' -and $vhd.Card.status.Text -eq 'Downloading' -and $vhd.Card.statusDetail.Text -ceq "Folder $($vhd.Folder): created`nServer 2025 VHDX: downloading`nShare ${unc}: missing" -and $vhd.Card.download.Content -eq 'Cancel' -and $vhd.Card.progress.Visibility -eq 'Visible') 'Without the VHDX, Download starts a BITS job for Microsoft''s VHDX into C:\VHDimages, and the button becomes Cancel.'
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
+        Update-GuestImageCard $vhd
+        Assert ((Test-Path -LiteralPath $vhdDest) -and $vhd.Card.status.Text -eq 'Not started' -and $vhd.Card.statusDetail.Text -match 'Server 2025 VHDX: created' -and $vhd.Card.download.Content -eq 'Download' -and (& $allEnabled) -and $vhd.Card.progress.Visibility -eq 'Collapsed') 'Once downloaded, the VHDX shows as created and Download stays available.'
+        Open-GuestImageFolder $vhd
+        Assert ($script:Opened -eq "explorer.exe `"$($vhd.Folder)`"") 'Open C:\VHDimages opens the folder in File Explorer.'
     }
-    finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $ServerIsoFolder -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        foreach ($folder in $iso.Folder, $vhd.Folder) { if ($folder -and (Test-Path -LiteralPath $folder)) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue } }
+        Remove-Variable -Name SmbShare, SmbAccess, SmbCalls -Scope Global -ErrorAction SilentlyContinue
+    }
 }
 foreach ($name in 'Open-GuestLink','Start-GuestDeploymentTroubleshooter') {
     $definition = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)[0]
