@@ -2,12 +2,16 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.12).
+collects a set of changes and stays the same until the next version is started (now 2.2.13).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.12. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.12 is 2212). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.13. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.13 is 2213). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.13
+- **Admin Station Console step 9: Download previous versions of Windows Server evaluation images.** One row per version with its buttons: **Windows Server 2022** - **Download .ISO** / **Download .VHD**, **Windows Server 2019** - **Download .ISO** / **Download .VHD**, **Windows Server 2016** - **Download .ISO** (Microsoft publishes no virtual disk for 2016). The links are the English (US) 64-bit downloads from the Evaluation Center pages for each version. The 2022 and 2019 virtual disks are published as `.vhd`, not `.vhdx`, and keep that extension; the README explains the difference. ISOs go to `C:\ISOimages`, virtual disks to `C:\VHDimages`, under Microsoft's file names. Each download works like steps 7 and 8 (BITS, Cancel, its own progress bar under the row, resumed after reopening, asks before replacing). The status on the right has one line per image (*missing*, *created*, *downloading n %*, *failed - see the log*), and the card reads *n of 5 downloaded* until all five are there (*Done*).
+- Steps 7 and 8 now recognize only their own version's files by name (`26100*`), so an older ISO in `C:\ISOimages` no longer counts as the 2025 ISO. `Get-ALFGuestImageFile` takes the name patterns.
 
 ## 2.2.12
 - **Admin Station Console step 8: Download/verify the Windows Server 2025 evaluation .VHDX file.** A new optional card after step 7 that looks and works like it, for the VHDX in `C:\VHDimages` (where Host Console step 8 copies it): *The Windows Server 2025 evaluation install image (VHDX, about 10.8 GB). Saved to C:\VHDimages with the published file name:* followed by the file name. Its buttons are **Download**, **Open page**, **Open C:\VHDimages** and **Create C:\VHDimages share**. **Download** downloads the VHDX with BITS (the same link as Host Console step 2, Microsoft's file name, progress bar, Cancel, picked up again after the console is reopened) and asks before replacing one that is already there. **Create C:\VHDimages share** shares the folder as `VHDimages` with read access for Authenticated Users and full control for Administrators. On an existing share it adds only the missing access, and it never takes over a `VHDimages` share of another folder. The status on the right has three short lines: *Folder C:\VHDimages*, *Server 2025 VHDX* and *Share \\<admin station>\VHDimages*, each *missing* or *created*. It turns *Done* when the VHDX and the share are both there, *Needs attention* for a share with the wrong folder or access, and *Failed* when a download or the share fails (the log has the reason).
