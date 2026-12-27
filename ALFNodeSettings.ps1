@@ -1,4 +1,4 @@
-﻿# Version: ALF Lab Builder 2.2.09
+﻿# Version: ALF Lab Builder 2.2.12
 # Shared host-only node selection, Azure Local image and Hyper-V capability helpers; never edits the Planning Console plan.
 
 #The Azure Local image release is the YYMM number from the Planning Console (2608 = the August 2026 release).
@@ -36,26 +36,72 @@ function Get-ALFAzureLocalIsoFileName([string]$Uri, [string]$ContentDisposition,
     return $null
 }
 
-#The path to download the release ISO to, keeping Microsoft's file name
-#(for example C:\ISO\AzureLocal24H2.26100.32230.LCM.12.2609.0.3009.x64.en-us.iso).
-#LEARN: A HEAD request follows the aka.ms redirect and reads only the headers, not the ISO itself.
-#       If the link can't be reached or doesn't end at that release's ISO, $Default is used.
-function Get-ALFAzureLocalIsoPath([string]$Default, [string]$Url, [string]$Release, [int]$TimeoutSeconds = 15) {
-    if ($Url -notmatch '^https://') { return $Default }
+#Asks the server where a link ends, without downloading it: final link, content type, file name header and size.
+#Throws when there is no answer. An HTTP error answer (404, 405, ...) is returned with its Status.
+#LEARN: HEAD follows the aka.ms redirect and reads only the headers. Some servers refuse HEAD, so GET is
+#       used with a Range of one byte: the same headers, but only the first byte of the ISO is sent.
+function Get-ALFLinkHeaders([string]$Url, [string]$Method, [int]$TimeoutSeconds) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $request = [Net.WebRequest]::Create($Url)
+    $request.Method = $Method
+    if ($Method -eq 'GET') { $request.AddRange(0, 0) }
+    $request.AllowAutoRedirect = $true
+    $request.Timeout = $TimeoutSeconds * 1000
     $response = $null
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $request = [Net.WebRequest]::Create($Url)
-        $request.Method = 'HEAD'
-        $request.AllowAutoRedirect = $true
-        $request.Timeout = $TimeoutSeconds * 1000
-        $response = $request.GetResponse()
-        $name = Get-ALFAzureLocalIsoFileName $response.ResponseUri.AbsoluteUri $response.Headers['Content-Disposition'] $Release
-        if ($name) { return Join-Path (Split-Path -Path $Default -Parent) $name }
+        try { $response = $request.GetResponse() }
+        catch {
+            $web = $_.Exception
+            while ($web -and $web -isnot [Net.WebException]) { $web = $web.InnerException }
+            if ($web -and $web.Response) { $response = $web.Response } else { throw }
+        }
+        $bytes = [int64]$response.ContentLength
+        if ("$($response.Headers['Content-Range'])" -match '/([0-9]+)\s*$') { $bytes = [int64]$Matches[1] }
+        return [pscustomobject]@{ Status = [int]$response.StatusCode; Uri = $response.ResponseUri.AbsoluteUri; ContentType = "$($response.ContentType)"
+                                  ContentDisposition = "$($response.Headers['Content-Disposition'])"; Bytes = $bytes }
     }
-    catch { }
     finally { if ($response) { $response.Close() } }
-    return $Default
+}
+
+#Checks the release link before anything is downloaded. Returns State:
+#  Iso         - it leads to that release's Azure Local ISO; Name is Microsoft's file name, Bytes its size
+#  NotIso      - it leads somewhere else; for a release Microsoft hasn't published yet, aka.ms sends it to a Bing page
+#  Unreachable - no answer after $Attempts tries
+#and Message, a sentence for the log that says what to do.
+function Test-ALFAzureLocalIsoLink([string]$Url, [string]$Release, [int]$TimeoutSeconds = 20, [int]$Attempts = 2) {
+    $result = [pscustomobject]@{ State = 'Unreachable'; Name = $null; Bytes = [int64]-1; Uri = $Url; Message = '' }
+    $choose = "Choose an earlier release in the Planning Console (5. Azure Local cluster > Azure Local image release) and roll out again, or use 'Open page' to see which releases have an image."
+    if ($Url -notmatch '^https://') { $result.State = 'NotIso'; $result.Message = "The Azure Local ISO link '$Url' is not an https link. $choose"; return $result }
+    $why = ''
+    for ($try = 1; $try -le [math]::Max(1, $Attempts); $try++) {
+        $answer = $null
+        foreach ($method in 'HEAD', 'GET') {
+            try { $answer = Get-ALFLinkHeaders $Url $method $TimeoutSeconds }
+            catch { $why = $_.Exception.GetBaseException().Message; continue }
+            if ($answer.Status -lt 400) { break }    #a refused HEAD (405 and the like) is tried again with GET
+        }
+        if ($answer) {
+            $result.Uri = $answer.Uri
+            $name = if ($answer.Status -lt 400) { Get-ALFAzureLocalIsoFileName $answer.Uri $answer.ContentDisposition $Release }
+            if ($name) {
+                $result.State = 'Iso'; $result.Name = $name; $result.Bytes = $answer.Bytes
+                $size = if ($answer.Bytes -gt 0) { " ({0:N2} GB)" -f ($answer.Bytes / 1GB) } else { '' }
+                $result.Message = "The Azure Local $Release link leads to $name$size."
+                return $result
+            }
+            $result.State = 'NotIso'
+            $end = try { ([Uri]$answer.Uri).Host } catch { $answer.Uri }
+            $what = if ($answer.Status -ge 400) { "HTTP $($answer.Status)" } elseif ($answer.ContentType) { $answer.ContentType -replace ';.*$' } else { 'no file name' }
+            $result.Message = if ($end -match '(^|\.)bing\.com$') {
+                "Microsoft hasn't published the Azure Local image for release $Release yet: $Url leads to a Bing page, not an ISO. $choose"
+            }
+            else { "The link for Azure Local release $Release doesn't lead to that release's ISO: $Url ends at $($answer.Uri) ($what). $choose" }
+            return $result
+        }
+        if ($try -lt $Attempts) { Start-Sleep -Seconds 2 }
+    }
+    $result.Message = "Could not check the Azure Local $Release ISO link $Url ($why). Check the internet connection and try again, or use 'Open page' to download it in the browser."
+    return $result
 }
 
 #Checks this VM can run Hyper-V (on Azure: the VM size supports nested virtualization).
@@ -120,7 +166,7 @@ function Test-ALFNodeNames([string[]]$Names) {
 }
 
 #Suggests a name for an added node: the last name with its trailing number increased
-#(AzL2209Node2 -> AzL2209Node3), skipping names already in the list and staying within 15 characters.
+#(AzL2212Node2 -> AzL2212Node3), skipping names already in the list and staying within 15 characters.
 function Get-ALFNextNodeName([string[]]$Names) {
     $last = if ($Names.Count) { $Names[-1] } else { 'Node1' }
     if ($last -match '^(.*?)([0-9]+)$' -and $Matches[1]) { $prefix = $Matches[1]; $number = [long]$Matches[2]; $width = $Matches[2].Length }
@@ -141,7 +187,7 @@ function Join-ALFNodeNames([string[]]$Names) {
 }
 
 #The planned node names for the Planning Console's Number of Azure Local nodes (2-16):
-#NodeName1/NodeName2, then suggested names (AzL2209Node3, ...). Unfilled templates pass through unchanged.
+#NodeName1/NodeName2, then suggested names (AzL2212Node3, ...). Unfilled templates pass through unchanged.
 function Get-ALFPlannedNodeNames([string[]]$Names, [string]$Count) {
     if ("$($Names -join '')$Count" -match '\{\{') { return $Names }
     if ($Count -notmatch '^([2-9]|1[0-6])$') {

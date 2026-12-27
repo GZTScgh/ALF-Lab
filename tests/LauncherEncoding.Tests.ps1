@@ -55,10 +55,11 @@ function Update-HostSizingStatus { $true }
 function Update-LabSizingStatus { $true }
 function Test-Values { 0 }
 function Save-Values { }
+function Test-ALFRolloutImageLink([string]$Release) { $script:CheckedRelease = $Release }   #no network in this test
 . (Join-Path $root 'ALFGuestSizing.ps1')
 $script:SizingMode='Crazy'
 $ALFVersion='2.1.1'
-$items=@([pscustomobject]@{Key='HostAvailableVcpus';Value='16';Type='';Label='SuperHost available vCPUs'})
+$items=@([pscustomobject]@{Key='HostAvailableVcpus';Value='16';Type='';Label='SuperHost available vCPUs'},[pscustomobject]@{Key='AzureLocalImageRelease';Value='2611';Type='';Label='Azure Local image release'})
 $work=Join-Path ([IO.Path]::GetTempPath()) ('ALF-RolloutVersion-' + [guid]::NewGuid().ToString('N'))
 $builder=Join-Path $work 'Builder'; $older=Join-Path $work 'Older'; $custom=Join-Path $work 'CustomRollout'
 $null=New-Item -Path $builder,$older -ItemType Directory
@@ -93,6 +94,7 @@ try {
     Assert ((Get-Content -LiteralPath (Join-Path $custom 'ALFGuestSizing.ps1') -Raw) -match '\$minimum = 16') 'Rollout from this release fills in values.'
     Assert ((Get-Content -LiteralPath (Join-Path $custom 'ALFGuestSizing.ps1') -Raw) -match "\`$mode = 'Crazy'") 'Rollout fills in the chosen sizing option, which is not a table row.'
     Assert (-not (Test-Path -LiteralPath (Join-Path $custom 'ALFLabBuilder.ps1')) -and ($script:Log -match 'Notes\.txt has no version stamp')) 'Unstamped files still roll out with a warning; the Planning Console is not rolled out.'
+    Assert ($script:CheckedRelease -eq '2611') 'After rolling out, the chosen Azure Local release''s image link is checked.'
 }
 finally { Remove-Item -LiteralPath $work -Recurse -Force }
 Write-Output "PASS: $script:Passed launcher byte/rollout cases; no console launched."

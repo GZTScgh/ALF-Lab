@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.12   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -18,14 +18,15 @@
 #     If BITS can't download, the console switches to a direct download.
 #   - The image names and links come from 01.Host-PrepareDataDisk.ps1 - change them there.
 #     The Azure Local release (2601-2611) is chosen in the Planning Console. An ISO already in
-#     C:\ISO with Microsoft's full name for that release counts as downloaded, and a new
-#     download keeps that name (AzureLocal-<release>.iso only if the name can't be read).
+#     C:\ISO with Microsoft's full name for that release counts as downloaded. Before a new
+#     download, the link is checked: it must lead to that release's ISO (an unpublished release
+#     ends at a web page), and the download keeps Microsoft's name.
 #
 # LEARN: BITS (Background Intelligent Transfer Service) is Windows' built-in download engine.
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.2.09"
+$ALFVersion = "2.2.12"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -628,7 +629,7 @@ function Update-CopyServerVhdChoice {
     $t = Get-Task 'Copy'
     $row = $script:Rows['Copy']
     $row.script.Text = ("{0} {1}" -f $t.Script, (Get-TaskArgs $t)).Trim()
-    if ($row.copyServerVhd.IsChecked) { Write-Log "Step 8 will also copy the Windows Server 2025 evaluation VHDX into C:\ISO in $AdminStationName (skipped if it's already there)." }
+    if ($row.copyServerVhd.IsChecked) { Write-Log "Step 8 will also copy the Windows Server 2025 evaluation VHDX into C:\VHDimages in $AdminStationName (skipped if it's already there)." }
     else { Write-Log "Step 8 will not copy the Windows Server 2025 evaluation VHDX." }
 }
 
@@ -716,8 +717,24 @@ function Start-ImageDownload($Task) {
     }
     if ($img.Type -eq "ISO") {
         Remove-Item -LiteralPath "$($img.Dest).download" -Force -ErrorAction SilentlyContinue   #unfinished download under the old name
-        $img.Dest = Get-ALFAzureLocalIsoPath $img.Dest $img.Url $img.Release
-        $script:Rows[$Task.Id].script.Text = Split-Path $img.Dest -Leaf
+        #Check the link first: an unpublished release ends at a web page, which BITS would retry for ever
+        $window.Cursor = [System.Windows.Input.Cursors]::Wait
+        try { $link = Test-ALFAzureLocalIsoLink $img.Url $img.Release }
+        finally { $window.Cursor = $null }
+        Write-Log $link.Message
+        if ($link.State -ne 'Iso') {
+            $detail = if ($link.State -eq 'NotIso') { "No ISO at the release $($img.Release) link - see the log" } else { "Couldn't check the download link - see the log" }
+            Set-RowState $Task.Id "Failed" $detail
+            Update-Buttons
+            return
+        }
+        $img.Dest = Join-Path (Split-Path $img.Dest) $link.Name
+        $script:Rows[$Task.Id].script.Text = $link.Name
+        if (Test-Path -LiteralPath $img.Dest) {
+            $answer = [System.Windows.MessageBox]::Show("$($img.Dest) is already there.`n`nDelete it and download it again?", "2. ALF Lab Builder - Host Console", "YesNo", "Question")
+            if ($answer -ne "Yes") { return }
+            Remove-Item -LiteralPath $img.Dest -Force
+        }
     }
     $folder = Split-Path $img.Dest
     New-Item -Path $folder -ItemType Directory -Force | Out-Null
@@ -980,7 +997,7 @@ foreach ($t in $Tasks) {
     }
     if ($t.Id -eq 'Copy') {
         $row.copyServerVhd.Visibility = 'Visible'
-        $row.copyServerVhdText.Text = "Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\ISO in $AdminStationName"
+        $row.copyServerVhdText.Text = "Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\VHDimages in $AdminStationName"
         $row.copyServerVhd.ToolTip = "Optional, unticked each time the console opens. Copies the VHDX that step 2 downloaded, which takes several minutes. If it's already in the VM, it's skipped."
         $row.copyServerVhd.Add_Checked({ Update-CopyServerVhdChoice })
         $row.copyServerVhd.Add_Unchecked({ Update-CopyServerVhdChoice })

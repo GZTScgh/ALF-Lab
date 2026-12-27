@@ -1,11 +1,11 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.12   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 05.Host-CopyScriptsToVM.ps1
 # Copies files from the host into the DC and admin station VMs (no clipboard or network needed):
 #   - Makes sure Hyper-V Time Synchronization is disabled in each VM
 #   - Copies the scripts and guided guest consoles into C:\ISO
 #   - Adds the ALF DC Console / ALF Admin Console shortcut to the Public Desktop (every user's desktop)
-#   - Copies the Windows Server 2025 evaluation VHDX into the admin station's C:\ISO, only with -CopyServerVhd
+#   - Copies the Windows Server 2025 evaluation VHDX into the admin station's C:\VHDimages, only with -CopyServerVhd
 #     (the checkbox on Host Console step 8; skipped if it's already there)
 #
 # RUN ON: the Hyper-V host, elevated PowerShell
@@ -45,6 +45,7 @@ $GuestImageFiles = @{
 
 $SourceFolder = "C:\ISO"     #where the scripts are on the host
 $GuestFolder  = "C:\ISO"     #where they go inside the VM
+$GuestImageFolder = "C:\VHDimages"   #where the evaluation VHDX goes inside the VM (kept apart from the scripts)
 
 ####### End of variables ######################
 
@@ -142,7 +143,7 @@ foreach ($VMName in $CopyPlan.Keys) {
     Copy-ALFGuestConsoleShortcut $VMName $GuestFolder ($GuestLaunchers[$VMName])
     $Images = @($GuestImageFiles[$VMName] | Where-Object { $_ })
     if ($CopyServerVhd) {
-        foreach ($Image in $Images) { Copy-ALFGuestImage $VMName $Image $GuestFolder }
+        foreach ($Image in $Images) { Copy-ALFGuestImage $VMName $Image $GuestImageFolder }
     }
     elseif ($Images.Count) {
         Write-Host "  Evaluation VHDX not copied (optional - tick the box on Host Console step 8, or run with -CopyServerVhd)" -ForegroundColor Gray

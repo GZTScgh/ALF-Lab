@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.09
+# Version: ALF Lab Builder 2.2.12
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.09'
+$ALFVersion = '2.2.12'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -169,6 +169,11 @@ function Start-GuestDeploymentTroubleshooter {
 $AdminLinks = [ordered]@{
     WacWhatsNew = 'https://techcommunity.microsoft.com/blog/windows-admin-center-blog/virtualization-mode-in-windows-admin-center-is-now-generally-available/4573651'
     WacDownload = 'https://aka.ms/DownloadWAC'
+    #Microsoft Evaluation Center, "Download Windows Server 2025 ISO 64-bit (en-US)" - the same page as Host Console step 2's VHDX
+    ServerIso     = 'https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us'
+    ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'
+    #"Download Windows Server 2025 VHD 64-bit (en-US)" - the same link as Host Console step 2 ($ServerVhdUrl in 01)
+    ServerVhd     = 'https://go.microsoft.com/fwlink/?linkid=2345826&clcid=0x409&culture=en-us&country=us'
 }
 function Open-GuestLink([string]$Name, [string]$Url) {
     try {
@@ -190,7 +195,7 @@ $script:WacError = ''         #why the last download failed
 $script:WacCard = $null
 
 #Microsoft's file name for a download link (WindowsAdminCenter2611.exe for 2611), read from its redirects
-function Resolve-GuestDownloadName([string]$Url, [string]$Fallback) {
+function Resolve-GuestDownloadName([string]$Url, [string]$Fallback, [string[]]$Extensions = @('exe', 'msi')) {
     try {
         for ($hop = 0; $hop -lt 6; $hop++) {
             $request = [Net.HttpWebRequest]::Create($Url)
@@ -208,7 +213,7 @@ function Resolve-GuestDownloadName([string]$Url, [string]$Fallback) {
             $Url = [Uri]::new([Uri]$Url, $next).AbsoluteUri
         }
         $leaf = [IO.Path]::GetFileName(([Uri]::new($Url, [UriKind]::RelativeOrAbsolute)).OriginalString.Split('?')[0])
-        if ($leaf -match '^[\w.\-]+\.(exe|msi)$') { return $leaf }
+        if ($leaf -match ('^[\w.\-]+\.(' + ($Extensions -join '|') + ')$')) { return $leaf }
     }
     catch { }
     return $Fallback
@@ -351,6 +356,267 @@ function Invoke-GuestWacButton {
     }
     else { Start-GuestWacDownload }
     Update-GuestWacCard
+}
+
+#========== ADMIN STEPS 7 AND 8: WINDOWS SERVER 2025 EVALUATION ISO AND VHDX (BITS) ==========
+#Like Host Console step 2: each image downloads with BITS under Microsoft's file name. BITS keeps going if
+#this console is closed; the file is <name>.download until it is complete.
+#Step 7 saves the install ISO in C:\ISOimages. Step 8 checks for the VHDX in C:\VHDimages - Host Console step 8
+#copies it there when its box is ticked - downloads it if it isn't there, and shares the folder so it can be
+#used to define an Azure Local VM image by hand.
+#LEARN: The functions below take one of these tables, so both cards work the same way. Download holds the
+#       running download (JobId, Temp, Dest, Started, Bytes, Total, State, LastTime, LastBytes, Speed).
+#       Fallback is the published file name, shown in the card's text until the folder has an image.
+$GuestImages = [ordered]@{
+    Iso = @{ Name = 'Windows Server 2025 evaluation ISO'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; HasShare = $false
+             Url = $AdminLinks.ServerIso; Fallback = '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'
+             MinBytes = 5GB; FreeBytes = 9GB    #about 7.6 GB; anything smaller is an error page or an unfinished file
+             JobName = 'ALF: Windows Server 2025 evaluation ISO'; Download = $null; Error = ''; Card = $null; Timer = $null }
+    Vhd = @{ Name = 'Windows Server 2025 evaluation VHDX'; Kind = 'VHDX'; Folder = 'C:\VHDimages'; Extension = 'vhdx'; HasShare = $true
+             Url = $AdminLinks.ServerVhd; Fallback = '26100.1742.amd64fre.ge_release_svc_refresh.240906-0331_server_serverdatacentereval_en-us.vhdx'
+             MinBytes = 5GB; FreeBytes = 13GB   #about 10.8 GB
+             JobName = 'ALF: Windows Server 2025 evaluation VHDX'; Download = $null; Error = ''; Card = $null; Timer = $null }
+}
+$VhdShareName = 'VHDimages'
+$script:VhdShareError = ''
+
+function Format-GuestDuration([double]$Seconds) {
+    if ($Seconds -lt 90) { return "$([math]::Max(1, [math]::Round($Seconds))) s" }
+    if ($Seconds -lt 5400) { return "$([math]::Round($Seconds / 60)) min" }
+    return "{0:N1} h" -f ($Seconds / 3600)
+}
+function Start-GuestImageDownload($Image) {
+    $what = $Image.Name
+    $existing = Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes
+    if ($existing -and [Windows.MessageBox]::Show($window, "$($existing.FullName) is already there.`n`nDownload the $what again?", $what, 'YesNo', 'Question') -ne 'Yes') { return }
+    if (-not (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue)) {
+        $Image.Error = 'BITS is not available here.'
+        Write-GuestLog "${what}: $($Image.Error) Use 'Open page' to download it in the browser and save it in $($Image.Folder)."
+        return
+    }
+    try {
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Image.Folder))
+        if ($drive.IsReady -and $drive.AvailableFreeSpace -lt $Image.FreeBytes) {
+            $Image.Error = "Only $([math]::Round($drive.AvailableFreeSpace / 1GB, 1)) GB free on $($drive.Name); the $($Image.Kind) needs about $([math]::Round($Image.FreeBytes / 1GB)) GB."
+            Write-GuestLog "${what}: $($Image.Error) Free up space and try again."
+            return
+        }
+    }
+    catch { }
+    $name = Resolve-GuestDownloadName $Image.Url $Image.Fallback @($Image.Extension)
+    $dest = Join-Path $Image.Folder $name
+    $temp = "$dest.download"
+    try {
+        New-Item -ItemType Directory -Path $Image.Folder -Force -ErrorAction Stop | Out-Null
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        $job = Start-BitsTransfer -Source $Image.Url -Destination $temp -Asynchronous -Priority Foreground -DisplayName $Image.JobName -ErrorAction Stop
+    }
+    catch {
+        $Image.Error = "BITS could not start: $($_.Exception.Message)"
+        Write-GuestLog "${what}: $($Image.Error) Use 'Open page' to download it in the browser."
+        return
+    }
+    $Image.Error = ''
+    $Image.Download = @{ JobId = $job.JobId; Temp = $temp; Dest = $dest; Started = Get-Date; Bytes = [int64]0; Total = [int64]0; State = 'Connecting'; LastTime = $null; LastBytes = [int64]0; Speed = 0.0 }
+    Write-GuestLog "Downloading the $what with BITS to $dest"
+}
+function Stop-GuestImageDownload($Image, [string]$Reason) {
+    $dl = $Image.Download
+    if (-not $dl) { return }
+    if (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue) { Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue | Remove-BitsTransfer -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+    $Image.Download = $null
+    Write-GuestLog "$($Image.Name): $Reason"
+}
+#Checks the finished file and gives it its real name
+function Complete-GuestImageDownload($Image) {
+    $dl = $Image.Download
+    $Image.Download = $null
+    $bytes = (Get-Item -LiteralPath $dl.Temp -ErrorAction SilentlyContinue).Length
+    if ($bytes -lt $Image.MinBytes) {
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $Image.Error = "The download is only $([math]::Round($bytes / 1MB, 1)) MB, so it is a web page, not the $($Image.Kind)."
+        Write-GuestLog "$($Image.Name): $($Image.Error) The link is probably out of date - use 'Open page' to download it in the browser and save it in $($Image.Folder)."
+        return
+    }
+    Move-Item -LiteralPath $dl.Temp -Destination $dl.Dest -Force
+    $Image.Error = ''
+    Write-GuestLog ("{0} downloaded ({1:N2} GB in {2:N1} min): {3}" -f $Image.Name, ($bytes / 1GB), ((Get-Date) - $dl.Started).TotalMinutes, $dl.Dest)
+}
+#Follows the BITS job: finishes it when transferred, reports errors, keeps the progress and speed for the card
+function Update-GuestImageDownload($Image) {
+    $dl = $Image.Download
+    if (-not $dl) { return }
+    $job = Get-BitsTransfer -JobId $dl.JobId -ErrorAction SilentlyContinue
+    if (-not $job) {
+        $Image.Download = $null
+        $Image.Error = 'The BITS download disappeared - start it again.'
+        Write-GuestLog "$($Image.Name): $($Image.Error)"
+        return
+    }
+    $state = "$($job.JobState)"
+    if ($state -eq 'Transferred') { Complete-BitsTransfer -BitsJob $job; Complete-GuestImageDownload $Image; return }
+    if ($state -eq 'Error') {
+        $why = "$($job.ErrorDescription)".Trim()
+        Remove-BitsTransfer -BitsJob $job -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $dl.Temp -Force -ErrorAction SilentlyContinue
+        $Image.Download = $null
+        $Image.Error = "BITS stopped: $why"
+        Write-GuestLog "$($Image.Name): $($Image.Error) Try again, or use 'Open page' to download it in the browser."
+        return
+    }
+    if ($state -eq 'Suspended') { Resume-BitsTransfer -BitsJob $job -Asynchronous | Out-Null }
+    $dl.State = $state
+    $dl.Bytes = [int64]$job.BytesTransferred
+    $dl.Total = if ($job.BytesTotal -ne [uint64]::MaxValue) { [int64]$job.BytesTotal } else { [int64]0 }
+    #Speed (smoothed), as in Host Console step 2
+    $now = Get-Date
+    if ($dl.LastTime) {
+        $secs = ($now - $dl.LastTime).TotalSeconds
+        if ($secs -gt 0 -and $dl.Bytes -ge $dl.LastBytes) {
+            $instant = ($dl.Bytes - $dl.LastBytes) / $secs
+            $dl.Speed = if ($dl.Speed -gt 0) { 0.7 * $dl.Speed + 0.3 * $instant } else { $instant }
+        }
+    }
+    $dl.LastTime = $now; $dl.LastBytes = $dl.Bytes
+}
+#A BITS download keeps going when the console is closed - pick it up again when it opens
+function Resume-GuestImageDownload($Image) {
+    if (-not (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue)) { return }
+    $job = Get-BitsTransfer -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $Image.JobName | Select-Object -First 1
+    if (-not $job) { return }
+    $temp = "$(@($job.FileList)[0].LocalName)"
+    if ($temp -notlike '*.download') { return }
+    $Image.Download = @{ JobId = $job.JobId; Temp = $temp; Dest = $temp.Substring(0, $temp.Length - '.download'.Length); Started = $job.CreationTime; Bytes = [int64]0; Total = [int64]0; State = "$($job.JobState)"; LastTime = $null; LastBytes = [int64]0; Speed = 0.0 }
+    Write-GuestLog "Picked up the $($Image.Name) download that was already running."
+}
+#Progress line under the bar, worded like Host Console step 2: 3.10 GB of 7.59 GB - about 4 min left - 18 MB/s
+function Get-GuestImageProgressText($Download) {
+    if ($Download.State -eq 'TransientError') { return 'Network problem - BITS is retrying.' }
+    if ($Download.Total -le 0) { return 'Connecting...' }
+    $text = "{0:N2} GB of {1:N2} GB" -f ($Download.Bytes / 1GB), ($Download.Total / 1GB)
+    if ($Download.Speed -gt 0) {
+        $text += "   -   about $(Format-GuestDuration (($Download.Total - $Download.Bytes) / $Download.Speed)) left"
+        $text += "   -   {0:N0} MB/s" -f ($Download.Speed / 1MB)
+    }
+    return $text
+}
+#Status lines for card 7 or 8, the same on both: "Folder C:\ISOimages: created", "Server 2025 ISO: missing", and on
+#card 8 "Share \\<admin station>\VHDimages: created". The file name is shown in the card's text, not here (it is long).
+#Also keeps the file found in $Image.File and, on card 8, the share in $Image.Share.
+function Get-GuestImageCheck($Image) {
+    $dl = $Image.Download
+    $Image.File = if ($dl) { $null } else { Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes }
+    $folderWord = if (Test-Path -LiteralPath $Image.Folder -PathType Container) { 'created' } else { 'missing' }
+    if ($dl) { $state = 'Running'; $fileWord = if ($dl.Total -gt 0) { "downloading {0:N0} %" -f (100.0 * $dl.Bytes / $dl.Total) } else { 'downloading' } }
+    elseif ($Image.File) { $state = 'Done'; $fileWord = 'created' }
+    elseif ($Image.Error) { $state = 'Failed'; $fileWord = 'failed - see the log' }
+    else { $state = 'NotDone'; $fileWord = 'missing' }
+    $lines = @("Folder $($Image.Folder): $folderWord", "Server 2025 $($Image.Kind): $fileWord")
+    if ($Image.HasShare) {
+        $Image.Share = Get-GuestVhdShare
+        $shareWord = if ($script:VhdShareError) { 'failed - see the log' } else { $Image.Share.Text }
+        $lines += "Share $($Image.Share.Unc): $shareWord"
+        if ($state -ne 'Running') {
+            if ($script:VhdShareError) { $state = 'Failed' }
+            elseif ($state -ne 'Failed' -and $Image.Share.State -in 'Access', 'Conflict') { $state = 'Attention' }
+            elseif ($state -eq 'Done' -and $Image.Share.State -ne 'Ready') { $state = 'NotDone' }
+        }
+    }
+    return New-ALFGuestCheck $state ($lines -join "`n")
+}
+#The file name shown in the card's text: the image in the folder, the one downloading, or the published name
+function Get-GuestImageFileName($Image) {
+    if ($Image.Download) { return Split-Path $Image.Download.Dest -Leaf }
+    if ($Image.File) { return $Image.File.Name }
+    return $Image.Fallback
+}
+function Open-GuestImageFolder($Image) {
+    if (Test-Path -LiteralPath $Image.Folder -PathType Container) { Start-Process explorer.exe -ArgumentList "`"$($Image.Folder)`""; return }
+    Write-GuestLog "$($Image.Folder) doesn't exist yet - Download creates it$(if ($Image.HasShare) { ', and so does Create C:\VHDimages share' })."
+}
+
+#Step 8's share of C:\VHDimages: Authenticated Users may read, Administrators have full control.
+#LEARN: The accounts are found by their well-known SIDs, so the names are right on any Windows language.
+#       Creating a share also opens SMB in Windows Firewall (the "File and Printer Sharing (Restrictive)" rules).
+function Get-GuestAccountName([string]$Sid) {
+    try { return ([Security.Principal.SecurityIdentifier]$Sid).Translate([Security.Principal.NTAccount]).Value } catch { return $Sid }
+}
+#State: Ready, Missing (no share), Access (share without the planned access - Missing lists it), Conflict (the name shares
+#another folder, in Path) or Unavailable (no SMB cmdlets). Text is the short word for the status line.
+function Get-GuestVhdShare {
+    $folder = $GuestImages.Vhd.Folder
+    $unc = "\\$env:COMPUTERNAME\$VhdShareName"
+    $readers = Get-GuestAccountName 'S-1-5-11'; $admins = Get-GuestAccountName 'S-1-5-32-544'
+    $result = @{ State = 'Missing'; Text = 'missing'; Unc = $unc; Path = ''; Readers = $readers; Admins = $admins; Missing = @('Read', 'Full') }
+    if (-not (Get-Command Get-SmbShare -ErrorAction SilentlyContinue)) { $result.State = 'Unavailable'; $result.Text = 'unavailable (no SMB share commands)'; return $result }
+    $share = Get-SmbShare -Name $VhdShareName -ErrorAction SilentlyContinue
+    if (-not $share) { return $result }
+    $result.Path = "$($share.Path)"
+    if ($result.Path.TrimEnd('\') -ne $folder) { $result.State = 'Conflict'; $result.Text = "used for $($result.Path)"; return $result }
+    $allowed = @(Get-SmbShareAccess -Name $VhdShareName -ErrorAction SilentlyContinue | Where-Object { "$($_.AccessControlType)" -eq 'Allow' })
+    $result.Missing = @()
+    if (-not ($allowed | Where-Object { $_.AccountName -in $readers, 'Everyone' })) { $result.Missing += 'Read' }
+    if (-not ($allowed | Where-Object { $_.AccountName -eq $admins -and "$($_.AccessRight)" -eq 'Full' })) { $result.Missing += 'Full' }
+    if ($result.Missing.Count) { $result.State = 'Access'; $result.Text = 'created, access incomplete'; return $result }
+    $result.State = 'Ready'; $result.Text = 'created'
+    return $result
+}
+function New-GuestVhdShare {
+    $folder = $GuestImages.Vhd.Folder
+    $share = Get-GuestVhdShare
+    try {
+        if ($share.State -eq 'Unavailable') { throw 'SMB share commands are not available here.' }
+        if ($share.State -eq 'Conflict') { throw "A share named $VhdShareName already exists for another folder ($($share.Path)). Remove it with Remove-SmbShare -Name $VhdShareName and try again." }
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        if ($share.State -eq 'Missing') {
+            New-SmbShare -Name $VhdShareName -Path $folder -ReadAccess $share.Readers -FullAccess $share.Admins -Description 'ALF: Windows Server 2025 evaluation VHDX for an Azure Local VM image' -ErrorAction Stop | Out-Null
+            Write-GuestLog "Created the share $($share.Unc) for ${folder}: $($share.Readers) can read, $($share.Admins) have full control."
+        }
+        elseif ($share.State -eq 'Access') {
+            if ('Read' -in $share.Missing) { Grant-SmbShareAccess -Name $VhdShareName -AccountName $share.Readers -AccessRight Read -Force -ErrorAction Stop | Out-Null }
+            if ('Full' -in $share.Missing) { Grant-SmbShareAccess -Name $VhdShareName -AccountName $share.Admins -AccessRight Full -Force -ErrorAction Stop | Out-Null }
+            Write-GuestLog "The share $($share.Unc) already existed; gave $($share.Readers) read access and $($share.Admins) full control."
+        }
+        else { Write-GuestLog "The share $($share.Unc) is already set up: $($share.Readers) can read, $($share.Admins) have full control." }
+        $script:VhdShareError = ''
+    }
+    catch {
+        $script:VhdShareError = "Could not create the share: $($_.Exception.Message)"
+        Write-GuestLog $script:VhdShareError
+    }
+    Update-GuestImageCard $GuestImages.Vhd
+}
+#Paints card 7 or 8: status on the right, file name in the text, button text, progress bar and line; refreshes every
+#second while downloading. The buttons stay available: Download asks before replacing an image that is already there.
+function Update-GuestImageCard($Image) {
+    if (-not $Image.Card) { return }
+    Update-GuestImageDownload $Image
+    $card = $Image.Card
+    $check = Get-GuestImageCheck $Image
+    Set-GuestCardState $card $check
+    if ($check.State -eq 'Running') { $card.status.Text = 'Downloading' }
+    $card.fileName.Text = Get-GuestImageFileName $Image
+    if ($Image.Download) {
+        $card.download.Content = 'Cancel'
+        $card.progress.Visibility = 'Visible'
+        $card.bar.IsIndeterminate = $Image.Download.Total -le 0
+        if ($Image.Download.Total -gt 0) { $card.bar.Value = [math]::Min(100, 100.0 * $Image.Download.Bytes / $Image.Download.Total) }
+        $card.progText.Text = Get-GuestImageProgressText $Image.Download
+        if ($Image.Timer -and -not $Image.Timer.IsEnabled) { $Image.Timer.Start() }
+    }
+    else {
+        $card.download.Content = 'Download'
+        $card.progress.Visibility = 'Collapsed'
+        if ($Image.Timer) { $Image.Timer.Stop() }
+    }
+}
+function Invoke-GuestImageButton($Image) {
+    if ($Image.Download) {
+        if ([Windows.MessageBox]::Show($window, "Stop downloading the $($Image.Name)?", $Image.Name, 'YesNo', 'Question') -eq 'Yes') { Stop-GuestImageDownload $Image 'download cancelled.' }
+    }
+    else { Start-GuestImageDownload $Image }
+    Update-GuestImageCard $Image
 }
 function Update-GuestDisplayButtons {
     if ($Role -eq 'Node') { return }
@@ -529,6 +795,7 @@ function Refresh-GuestStatus {
     }
     Update-GuestDomainNote
     Update-GuestWacCard
+    foreach ($image in $GuestImages.Values) { Update-GuestImageCard $image }
 }
 #The Admin console's "Wait until ContosoDC1..." note: yellow until the planned domain answers on the DC, then grey.
 #Only the colour and the status line change; it never enables or disables a step.
@@ -862,8 +1129,8 @@ $NodeDetailsXaml = @'
   </Border>
 </Grid>
 '@
-#Admin cards 4 (Windows Admin Center) and 6 (deployment troubleshooter): numbered in line with the steps.
-#Card 4 has a status on the right for its installer download (Update-GuestWacCard); card 6 has no status.
+#Admin cards 4 (Windows Admin Center), 6 (deployment troubleshooter), 7 (Server 2025 ISO) and 8 (Server 2025 VHDX and its share):
+#numbered in line with the steps. Cards 4, 7 and 8 have a status on the right (Update-GuestWacCard, Update-GuestImageCard); card 6 has none.
 $AdminWacXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
@@ -916,6 +1183,72 @@ $AdminDeployXaml = @'
 </Border>
 '@
 #Shown after the networking step of the Admin console. Yellow until the domain is detected, then grey (Set-GuestDomainNote).
+#Admin card 7: the Windows Server 2025 evaluation ISO download (Update-GuestImageCard), like Host Console step 2.
+$AdminIsoXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
+    <Border Name="numBack" Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Download the Windows Server 2025 evaluation .ISO file" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="isoText" TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"><Run Text="The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with the published file name: "/><Run Name="isoFileName" FontWeight="SemiBold"/></TextBlock>
+      <WrapPanel Orientation="Horizontal">
+        <Button Name="btnIsoDownload" Content="Download" Width="125" Height="30" Margin="0,0,8,4"
+                ToolTip="Download the Windows Server 2025 evaluation ISO (64-bit, English) with BITS into C:\ISOimages. If an ISO is already there, it asks first. It keeps going if you close the console - open it again to see the progress."/>
+        <Button Name="btnIsoPage" Content="Open page" Width="125" Height="30" Margin="0,0,8,4"
+                ToolTip="Open the Windows Server 2025 page of the Microsoft Evaluation Center, to download the ISO in the browser if the link has expired. Save it in C:\ISOimages."/>
+        <Button Name="btnIsoFolder" Content="Open C:\ISOimages" Width="170" Height="30" Margin="0,0,0,4"
+                ToolTip="Open C:\ISOimages in File Explorer."/>
+      </WrapPanel>
+      <StackPanel Name="isoProgress" Margin="0,2,0,0" Visibility="Collapsed">
+        <ProgressBar Name="isoBar" Height="18" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="isoProgText" Foreground="Gray" FontSize="13" Margin="0,2,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+      <TextBlock Name="status" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="statusDetail" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
+#Admin card 8: the Windows Server 2025 evaluation VHDX in C:\VHDimages and its share (Update-GuestImageCard, Get-GuestVhdCheck).
+$AdminVhdXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
+    <Border Name="numBack" Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Download/verify the Windows Server 2025 evaluation .VHDX file" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="vhdText" TextWrapping="Wrap" Foreground="#444444" Margin="0,2,0,6"><Run Text="The Windows Server 2025 evaluation install image (VHDX, about 10.8 GB). Saved to C:\VHDimages with the published file name: "/><Run Name="vhdFileName" FontWeight="SemiBold"/></TextBlock>
+      <WrapPanel Orientation="Horizontal">
+        <Button Name="btnVhdDownload" Content="Download" Width="125" Height="30" Margin="0,0,8,4"
+                ToolTip="Download the Windows Server 2025 evaluation VHDX (64-bit, English) with BITS into C:\VHDimages. Host Console step 8 can copy it there instead; if a VHDX is already there, it asks first. It keeps going if you close the console - open it again to see the progress."/>
+        <Button Name="btnVhdPage" Content="Open page" Width="125" Height="30" Margin="0,0,8,4"
+                ToolTip="Open the Windows Server 2025 page of the Microsoft Evaluation Center, to download the VHDX in the browser if the link has expired. Save it in C:\VHDimages."/>
+        <Button Name="btnVhdFolder" Content="Open C:\VHDimages" Width="170" Height="30" Margin="0,0,8,4"
+                ToolTip="Open C:\VHDimages in File Explorer."/>
+        <Button Name="btnVhdShare" Content="Create C:\VHDimages share" Width="210" Height="30" Margin="0,0,0,4"
+                ToolTip="Share C:\VHDimages as VHDimages: Authenticated Users can read it, Administrators have full control. On an existing share it adds only the missing access."/>
+      </WrapPanel>
+      <StackPanel Name="vhdProgress" Margin="0,2,0,0" Visibility="Collapsed">
+        <ProgressBar Name="vhdBar" Height="18" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="vhdProgText" Foreground="Gray" FontSize="13" Margin="0,2,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+      <TextBlock Name="status" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="statusDetail" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
 $AdminWaitXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
@@ -1002,6 +1335,25 @@ if ($Role -eq 'Admin') {
     $adminDeploy = Add-GuestInfoCard $AdminDeployXaml
     $ui.btnDeployTroubleshooter = $adminDeploy.FindName('btnDeployTroubleshooter')
     $ui.btnDeployTroubleshooter.Add_Click({ Start-GuestDeploymentTroubleshooter })
+    $adminIso = Add-GuestInfoCard $AdminIsoXaml
+    foreach ($name in 'btnIsoDownload', 'btnIsoPage', 'btnIsoFolder') { $ui[$name] = $adminIso.FindName($name) }
+    $ui.btnIsoDownload.Add_Click({ Invoke-GuestImageButton $GuestImages.Iso })
+    $ui.btnIsoPage.Add_Click({ Open-GuestLink 'the Windows Server 2025 evaluation page' $AdminLinks.ServerIsoPage })
+    $ui.btnIsoFolder.Add_Click({ Open-GuestImageFolder $GuestImages.Iso })
+    $adminVhd = Add-GuestInfoCard $AdminVhdXaml
+    foreach ($name in 'btnVhdDownload', 'btnVhdPage', 'btnVhdFolder', 'btnVhdShare') { $ui[$name] = $adminVhd.FindName($name) }
+    $ui.btnVhdDownload.Add_Click({ Invoke-GuestImageButton $GuestImages.Vhd })
+    $ui.btnVhdPage.Add_Click({ Open-GuestLink 'the Windows Server 2025 evaluation page' $AdminLinks.ServerIsoPage })
+    $ui.btnVhdFolder.Add_Click({ Open-GuestImageFolder $GuestImages.Vhd })
+    $ui.btnVhdShare.Add_Click({ New-GuestVhdShare })
+    foreach ($pair in @(@($GuestImages.Iso, $adminIso, 'iso', $ui.btnIsoDownload), @($GuestImages.Vhd, $adminVhd, 'vhd', $ui.btnVhdDownload))) {
+        $image = $pair[0]; $cardRoot = $pair[1]; $prefix = $pair[2]
+        $image.Card = @{ numBack = $cardRoot.FindName('numBack'); status = $cardRoot.FindName('status'); statusDetail = $cardRoot.FindName('statusDetail'); download = $pair[3]
+                         fileName = $cardRoot.FindName("${prefix}FileName"); progress = $cardRoot.FindName("${prefix}Progress"); bar = $cardRoot.FindName("${prefix}Bar"); progText = $cardRoot.FindName("${prefix}ProgText") }
+        $image.Timer = New-Object Windows.Threading.DispatcherTimer
+        $image.Timer.Interval = [TimeSpan]::FromSeconds(1)
+        $image.Timer.Add_Tick({ Update-GuestImageCard $image }.GetNewClosure())
+    }
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
@@ -1024,10 +1376,11 @@ Write-GuestLog 'Status is detected from this guest. Reopen the console after any
 if ($Role -eq 'Admin') {
     Import-Module BitsTransfer -ErrorAction SilentlyContinue
     Resume-GuestWacDownload
+    foreach ($image in $GuestImages.Values) { Resume-GuestImageDownload $image }
 }
 $work = [Windows.SystemParameters]::WorkArea
 $window.Width = [Math]::Min($window.Width, $work.Width)
 $window.Height = [Math]::Min($window.Height, $work.Height)
 Refresh-GuestStatus
 $timer.Start()
-try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() } }
+try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() }; foreach ($image in $GuestImages.Values) { if ($image.Timer) { $image.Timer.Stop() } } }

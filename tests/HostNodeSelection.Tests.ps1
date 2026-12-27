@@ -140,7 +140,7 @@ try {
     # Step 8: the optional evaluation VHDX checkbox (unticked by default) adds -CopyServerVhd to script 05.
     $copyRow = $script:Rows.Copy
     Update-Buttons
-    Assert ($copyRow.copyServerVhd.Visibility -eq 'Visible' -and $script:Rows.Nodes.copyServerVhd.Visibility -eq 'Collapsed' -and -not $copyRow.copyServerVhd.IsChecked -and $copyRow.copyServerVhd.IsEnabled -and $copyRow.copyServerVhdText.Text -eq 'Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\ISO in AdminBox') 'Only step 8 has the evaluation VHDX checkbox; it starts unticked and names the admin station.'
+    Assert ($copyRow.copyServerVhd.Visibility -eq 'Visible' -and $script:Rows.Nodes.copyServerVhd.Visibility -eq 'Collapsed' -and -not $copyRow.copyServerVhd.IsChecked -and $copyRow.copyServerVhd.IsEnabled -and $copyRow.copyServerVhdText.Text -eq 'Copy the Windows Server 2025 evaluation VHDX (from step 2) into C:\VHDimages in AdminBox') 'Only step 8 has the evaluation VHDX checkbox; it starts unticked and names the admin station.'
     Assert ((Get-TaskArgs (Get-Task 'Copy')) -eq '' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1' -and $copyRow.desc.Text -notmatch 'VHDX' -and $copyRow.title.Text -eq 'Copy files into ContosoDC1 and AdminBox virtual machine folders') 'Unticked, step 8 runs script 05 without the VHDX.'
     $copyRow.copyServerVhd.IsChecked = $true
     Assert ((Get-TaskArgs (Get-Task 'Copy')) -eq '-CopyServerVhd' -and $copyRow.script.Text -eq '05.Host-CopyScriptsToVM.ps1 -CopyServerVhd' -and $script:LastLog -match 'will also copy') 'Ticking the box adds -CopyServerVhd and shows it on the card.'
@@ -300,8 +300,48 @@ try {
     Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' 'attachment; filename=AzureLocal.LCM.12.2609.0.zip' '2609')) 'Only ISO names are used.'
     Assert ($null -eq (Get-ALFAzureLocalIsoFileName '' "attachment; filename=$isoName" '{{AzureLocalImageRelease}}')) 'A placeholder release gives no name.'
     $defaultIso = Join-Path $fixtureRoot 'AzureLocal-2609.iso'
-    Assert ((Get-ALFAzureLocalIsoPath $defaultIso 'http://aka.ms/hcireleaseimage/2609' '2609') -eq $defaultIso) 'Only https links are looked up.'
-    Assert ((Get-ALFAzureLocalIsoPath $defaultIso 'https://127.0.0.1:1/iso' '2609' 2) -eq $defaultIso) 'An unreachable link keeps the fallback name.'
+    & {
+        #The server's answers are stood in for; Test-ALFAzureLocalIsoLink must decide from them alone
+        $isoUri = "https://azurestackreleases.download.prss.microsoft.com/dbazure/AzureLocal/ComposedImage/12.2609.0.3009/$isoName"
+        $global:LinkAnswers = @{}; $global:LinkCalls = @()
+        function Get-ALFLinkHeaders([string]$Url, [string]$Method, [int]$TimeoutSeconds) {
+            $global:LinkCalls += $Method
+            $answer = $global:LinkAnswers[$Method]
+            if ($answer -is [string]) { throw $answer }
+            return $answer
+        }
+        function Start-Sleep { }
+        $global:LinkAnswers = @{ HEAD = [pscustomobject]@{ Status = 200; Uri = $isoUri; ContentType = 'application/octet-stream'; ContentDisposition = ''; Bytes = [int64]7304046592 } }
+        $link = Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2609' '2609'
+        Assert ($link.State -eq 'Iso' -and $link.Name -eq $isoName -and $link.Bytes -eq 7304046592 -and $link.Message -eq "The Azure Local 2609 link leads to $isoName (6.80 GB).") 'A published release link gives Microsoft''s ISO name and size before downloading.'
+        $global:LinkAnswers = @{ HEAD = [pscustomobject]@{ Status = 200; Uri = 'https://www.bing.com/?ref=aka&shorturl=hcireleaseimage%2F2611'; ContentType = 'text/html; charset=utf-8'; ContentDisposition = ''; Bytes = [int64]0 } }
+        $link = Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2611' '2611'
+        Assert ($link.State -eq 'NotIso' -and $link.Message -like "Microsoft hasn't published the Azure Local image for release 2611 yet: https://aka.ms/hcireleaseimage/2611 leads to a Bing page, not an ISO. Choose an earlier release in the Planning Console*") 'An unpublished release (aka.ms sends it to Bing) is caught before downloading, with what to do.'
+        $global:LinkAnswers = @{ HEAD = [pscustomobject]@{ Status = 200; Uri = $isoUri; ContentType = 'application/octet-stream'; ContentDisposition = ''; Bytes = [int64]1 } }
+        Assert ((Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2610' '2610').Message -like "*doesn't lead to that release's ISO*ends at $isoUri (application/octet-stream)*") 'A link that leads to another release''s ISO is not used.'
+        $global:LinkCalls = @()
+        $global:LinkAnswers = @{ HEAD = [pscustomobject]@{ Status = 405; Uri = $isoUri; ContentType = ''; ContentDisposition = ''; Bytes = [int64]-1 }
+                                 GET  = [pscustomobject]@{ Status = 206; Uri = $isoUri; ContentType = 'application/octet-stream'; ContentDisposition = "attachment; filename=$isoName"; Bytes = [int64]7304046592 } }
+        $link = Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2609' '2609'
+        Assert ($link.State -eq 'Iso' -and $link.Name -eq $isoName -and ($global:LinkCalls -join ',') -eq 'HEAD,GET') 'A server that refuses HEAD is asked again with a one-byte GET.'
+        $global:LinkAnswers = @{ HEAD = [pscustomobject]@{ Status = 404; Uri = $isoUri; ContentType = 'text/html'; ContentDisposition = ''; Bytes = [int64]0 }
+                                 GET  = [pscustomobject]@{ Status = 404; Uri = $isoUri; ContentType = 'text/html'; ContentDisposition = ''; Bytes = [int64]0 } }
+        Assert ((Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2609' '2609').Message -like '*(HTTP 404)*') 'A missing file (HTTP 404) is reported as not an ISO, with the status.'
+        $global:LinkCalls = @()
+        $global:LinkAnswers = @{ HEAD = 'The operation has timed out'; GET = 'The remote name could not be resolved' }
+        $link = Test-ALFAzureLocalIsoLink 'https://aka.ms/hcireleaseimage/2609' '2609' 5 2
+        Assert ($link.State -eq 'Unreachable' -and ($global:LinkCalls -join ',') -eq 'HEAD,GET,HEAD,GET' -and $link.Message -like "Could not check the Azure Local 2609 ISO link https://aka.ms/hcireleaseimage/2609 (The remote name could not be resolved).*") 'No answer is tried again and then reported with the reason, instead of downloading under a made-up name.'
+        $global:LinkCalls = @()
+        Assert ((Test-ALFAzureLocalIsoLink 'http://aka.ms/hcireleaseimage/2609' '2609').State -eq 'NotIso' -and $global:LinkCalls.Count -eq 0) 'Only https links are checked.'
+        Remove-Variable -Name LinkAnswers, LinkCalls -Scope Global
+    }
+    $hostSource = Get-Content -LiteralPath (Join-Path $root 'ALFHostConsole.ps1') -Raw
+    $startDownload = [regex]::Match($hostSource, '(?s)function Start-ImageDownload.*?\n}').Value
+    Assert ($startDownload -match 'Test-ALFAzureLocalIsoLink \$img\.Url \$img\.Release' -and $startDownload -match "(?s)if \(\`$link\.State -ne 'Iso'\) \{.{0,300}?Set-RowState \`$Task\.Id `"Failed`".{0,80}?return" -and $startDownload.IndexOf('Test-ALFAzureLocalIsoLink') -lt $startDownload.IndexOf('Start-BitsTransfer') -and $startDownload -match 'Join-Path \(Split-Path \$img\.Dest\) \$link\.Name') 'Host Console step 3 checks the link before BITS starts, stops as Failed when it is not the ISO, and downloads under Microsoft''s name.'
+    foreach ($imageScript in '01.Host-PrepareDataDisk.ps1', '10.Host-CreateNodeVMs.ps1') {
+        $imageSource = Get-Content -LiteralPath (Join-Path $root $imageScript) -Raw
+        Assert ($imageSource -match "\`$IsoLink = Test-ALFAzureLocalIsoLink \S+ \`$AzureLocalImageRelease\s+if \(\`$IsoLink\.State -ne 'Iso'\) \{ throw \`$IsoLink\.Message \}" -and $imageSource -notmatch 'Get-ALFAzureLocalIsoPath') "$imageScript stops before downloading when the release link is not its ISO."
+    }
     $ImageScript = '01.Host-PrepareDataDisk.ps1'
     Set-Content -LiteralPath (Join-Path $fixtureRoot $ImageScript) -Value "`$AzureLocalImageRelease = `"2609`"`r`n`$AzureLocalIso = `"$defaultIso`""
     $isoTask = [pscustomobject]@{ Id = 'AzureLocalIso' }

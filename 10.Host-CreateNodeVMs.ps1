@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.09   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.12   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 10.Host-CreateNodeVMs.ps1
 # Creates the Azure Local node VMs and boots them from the Azure Local ISO
 #
@@ -16,7 +16,7 @@
 ##############################################################
 
 #List of nodes to create - names and the Number of Azure Local nodes (2-16) are set in the Lab Builder.
-#Nodes after the second get suggested names (AzL2209Node3, ...).
+#Nodes after the second get suggested names (AzL2212Node3, ...).
 #Host Console step 9 can replace these names and choose 2-16 nodes (saved in ALFHostConsole-Nodes.json).
 . (Join-Path $PSScriptRoot 'ALFNodeSettings.ps1')
 $NodeNameList = @(Get-ALFPlannedNodeNames @("{{NodeName1}}", "{{NodeName2}}") "{{NodeCount}}")
@@ -31,7 +31,7 @@ $AzureLocalImageRelease = "{{AzureLocalImageRelease}}"
 #Azure Local install .ISO
 #An ISO already in C:\ISO with Microsoft's full name for the same release
 #(...LCM.12.<release>.x.y...iso) is used instead, so it is not downloaded twice.
-#A download keeps Microsoft's file name; this name is only used if that name can't be read.
+#A download keeps Microsoft's file name, after checking that the link leads to that release's ISO.
 $InstallMedia = "C:\ISO\AzureLocal-{{AzureLocalImageRelease}}.iso"
 
 #Where to download the ISO if it's missing from C:\ISO
@@ -92,8 +92,12 @@ if (Test-Path -Path $InstallMedia -PathType Leaf) {
     Write-Host "    Found: $InstallMedia ($([math]::Round((Get-Item $InstallMedia).Length/1GB,1)) GB)" -ForegroundColor Green
 }
 else {
-    #Keep Microsoft's file name for the download (AzureLocal-<release>.iso if it can't be read)
-    $InstallMedia = Get-ALFAzureLocalIsoPath $InstallMedia $InstallMediaUrl $AzureLocalImageRelease
+    #Keep Microsoft's file name for the download. Check the link first: an unpublished release
+    #ends at a web page instead of the ISO, so stop and say so rather than download it.
+    $IsoLink = Test-ALFAzureLocalIsoLink $InstallMediaUrl $AzureLocalImageRelease
+    if ($IsoLink.State -ne 'Iso') { throw $IsoLink.Message }
+    Write-Host "    $($IsoLink.Message)" -ForegroundColor Cyan
+    $InstallMedia = Join-Path (Split-Path $InstallMedia -Parent) $IsoLink.Name
     $TempFile = "$InstallMedia.download"
     if (Test-Path -LiteralPath $TempFile) {
         Write-Host "    Removing an unfinished earlier download" -ForegroundColor Yellow
