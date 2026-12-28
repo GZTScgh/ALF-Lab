@@ -269,7 +269,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.12'
+$Role = 'Node'; $ALFVersion = '2.2.14'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {
@@ -389,7 +389,7 @@ finally {
     foreach ($name in '14.Node-ArcRegister.ps1','12.Node-Configure.ps1','08adm.Admin-Configure.ps1') { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:$name" }
 }
 
-foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminIsoXaml','AdminVhdXaml','AdminLinks') {
+foreach ($name in 'AdminWacXaml','AdminDeployXaml','AdminWaitXaml','AdminIsoXaml','AdminVhdXaml','AdminPreviousXaml','AdminLinks') {
     $assign = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)[0]
     Set-Variable -Name $name -Value (& ([scriptblock]::Create($assign.Right.Extent.Text)))
 }
@@ -399,6 +399,7 @@ $vhdPage = & ([scriptblock]::Create($prepDiskAst.FindAll({ param($n) $n -is [Man
 Assert ($AdminLinks.ServerIso -eq 'https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us' -and $AdminLinks.ServerIsoPage -eq $vhdPage) 'Step 7 downloads the Evaluation Center''s en-US Server 2025 ISO, from the same page as Host Console step 2''s VHDX.'
 $vhdUrl = & ([scriptblock]::Create($prepDiskAst.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ServerVhdUrl' }, $true)[0].Right.Extent.Text))
 Assert ($AdminLinks.ServerVhd -eq $vhdUrl) 'Step 8 downloads the VHDX from the same link as Host Console step 2.'
+Assert ($AdminLinks.Server2022Iso -match 'LinkID=2195280&' -and $AdminLinks.Server2022Vhd -match 'linkid=2195166&' -and $AdminLinks.Server2019Iso -match 'LinkID=2195167&' -and $AdminLinks.Server2019Vhd -match 'linkid=2195334&' -and $AdminLinks.Server2016Iso -match 'LinkID=2195174&' -and @($AdminLinks.Keys | Where-Object { $_ -like 'Server20*' }).Count -eq 5 -and (@($AdminLinks.Keys | Where-Object { $_ -like 'Server20*' } | ForEach-Object { $AdminLinks[$_] }) -notmatch 'en-us').Count -eq 0) 'Step 9 uses the Evaluation Center''s en-US links: ISO and VHD for 2022 and 2019, ISO only for 2016.'
 #Build the Admin console's cards with the console's own code and check what lands on the panel
 $buildStart = $source.IndexOf('function Add-GuestInfoCard')
 $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
@@ -408,9 +409,11 @@ $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
     $Tasks = @(Get-GuestTasks Admin)
     $script:Cards = @{}
     $GuestImages = [ordered]@{ Iso = @{}; Vhd = @{} }
+    $PreviousImages = [ordered]@{ Iso2022 = @{}; Vhd2022 = @{}; Iso2019 = @{}; Vhd2019 = @{}; Iso2016 = @{} }
     $ui = @{ panelTasks = [Windows.Controls.StackPanel]::new() }
     . ([scriptblock]::Create($source.Substring($buildStart, $buildEnd - $buildStart)))
     $script:AdminImageCards = $GuestImages
+    $script:AdminPreviousImages = $PreviousImages; $script:AdminPreviousCard = $script:PreviousCard
     $script:AdminPanelItems = @($ui.panelTasks.Children | ForEach-Object {
         $num = $_.FindName('num'); $title = $_.FindName('title'); $text = $_.FindName('text')
         $heading = if ($title) { $title.Text } elseif ($text) { 'NOTE' } else { @($_.Child.Children[1].Children)[0].Text }
@@ -421,7 +424,9 @@ $buildEnd = $source.IndexOf('$ui.btnRefresh.Add_Click', $buildStart)
     $script:AdminDomainNote = $script:DomainNote
     $script:AdminNoteIndex = $ui.panelTasks.Children.IndexOf($script:DomainNote)
 }
-Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment|7 Download the Windows Server 2025 evaluation .ISO file|8 Download/verify the Windows Server 2025 evaluation .VHDX file' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6, the Server 2025 ISO card 7, the VHDX card 8.'
+Assert (($script:AdminPanelItems -join '|') -ceq '1 Configure Admin Station tools|2 Configure Admin Station networking|NOTE|3 Configure Admin Station identity - ContosoADM1|4 Windows Admin Center|5 Azure CLI|6 Monitor the Azure Local deployment|7 Download the Windows Server 2025 evaluation .ISO file|8 Download/verify the Windows Server 2025 evaluation .VHDX file|9 Download previous versions of Windows Server evaluation images' -and $script:AdminNoteIndex -eq 2) 'Admin console order: steps 1-2, the domain note, step 3, the Windows Admin Center card 4, the Azure CLI step 5, the troubleshooter card 6, the Server 2025 ISO card 7, the VHDX card 8, the older versions card 9.'
+$prevWired = @($script:AdminPreviousImages.Keys | Where-Object { $c = $script:AdminPreviousImages[$_].Controls; $c.download.Name -eq "btnPrev$_" -and $c.progress.Name -eq "prog$_" -and $c.bar.Name -eq "bar$_" -and $c.progText.Name -eq "progText$_" })
+Assert ($prevWired.Count -eq 5 -and $script:AdminPreviousCard.statusDetail -and $script:AdminPreviousCard.numBack) 'Card 9 wires each image to its own button, progress bar and line, with one status column for the card.'
 $vhdCard = $script:AdminImageCards.Vhd.Card; $isoCard = $script:AdminImageCards.Iso.Card
 Assert ($vhdCard.download.Name -eq 'btnVhdDownload' -and $vhdCard.fileName.Name -eq 'vhdFileName' -and $vhdCard.progress.Name -eq 'vhdProgress' -and $vhdCard.bar.Name -eq 'vhdBar' -and $vhdCard.progText.Name -eq 'vhdProgText' -and $vhdCard.statusDetail -and $isoCard.download.Name -eq 'btnIsoDownload' -and $isoCard.fileName.Name -eq 'isoFileName' -and $isoCard.bar.Name -eq 'isoBar' -and $script:AdminImageCards.Vhd.Timer.Interval.TotalSeconds -eq 1) 'Cards 7 and 8 are wired the same way: their own download button, file name in the text, progress bar and one-second timer.'
 #The domain note: yellow until the domain is detected, then grey; it only changes colour and text, never a step's Run button
@@ -461,6 +466,7 @@ $adminCards = [ordered]@{
     Deploy = @{ Xaml = $AdminDeployXaml; Title = 'Monitor the Azure Local deployment'; Buttons = @('btnDeployTroubleshooter'); Text = @('Once a deployment is started, progress of actions on the candidate nodes can be monitored with the "Azure Local Deployment Troubleshooter", which is exclusive to this lab environment. By monitoring the progress of the logs, you can confirm that the deployment is proceeding and quickly identify any steps that might be encountering issues.', 'This read-only tool does not change any setup steps.') }
     Iso    = @{ Xaml = $AdminIsoXaml; Title = 'Download the Windows Server 2025 evaluation .ISO file'; Buttons = 'btnIsoDownload', 'btnIsoPage', 'btnIsoFolder'; Text = @('The Windows Server 2025 evaluation install image (ISO, about 7.6 GB). Saved to C:\ISOimages with the published file name: ') }
     Vhd    = @{ Xaml = $AdminVhdXaml; Title = 'Download/verify the Windows Server 2025 evaluation .VHDX file'; Buttons = 'btnVhdDownload', 'btnVhdPage', 'btnVhdFolder', 'btnVhdShare'; Text = @('The Windows Server 2025 evaluation install image (VHDX, about 10.8 GB). Saved to C:\VHDimages with the published file name: ') }
+    Previous = @{ Xaml = $AdminPreviousXaml; Title = 'Download previous versions of Windows Server evaluation images'; Buttons = 'btnPrevIso2022', 'btnPrevVhd2022', 'btnPrevIso2019', 'btnPrevVhd2019', 'btnPrevIso2016'; Text = @() }
 }
 foreach ($key in $adminCards.Keys) {
     $spec = $adminCards[$key]
@@ -483,7 +489,11 @@ foreach ($key in $adminCards.Keys) {
     if ($key -eq 'Iso') {
         Assert ((($buttons | ForEach-Object Content) -join '|') -eq 'Download|Open page|Open C:\ISOimages' -and "$($buttons[0].ToolTip)" -match 'BITS into C:\\ISOimages' -and $cardRoot.FindName('isoFileName') -is [Windows.Documents.Run] -and $cardRoot.FindName('isoProgress').Visibility -eq 'Collapsed' -and $cardRoot.FindName('isoBar') -and $cardRoot.FindName('isoProgText') -and $cardRoot.FindName('status') -and $cardRoot.FindName('numBack')) 'Card 7 has Download, Open page and Open C:\ISOimages, the file name at the end of its text, a hidden progress bar and line, and a status column.'
     }
-    if ($key -eq 'Vhd') {
+    if ($key -eq 'Previous') {
+        $rows = @('row2022', 'row2019', 'row2016' | ForEach-Object { $row = $cardRoot.FindName($_); "$($row.Children[0].Text)=" + ((@($row.Children | Select-Object -Skip 1) | ForEach-Object Content) -join '/') })
+        Assert (($rows -join '|') -ceq 'Windows Server 2022=Download .ISO/Download .VHD|Windows Server 2019=Download .ISO/Download .VHD|Windows Server 2016=Download .ISO' -and "$($buttons[1].ToolTip)" -match '\.vhd \(the older format\), not a \.vhdx' -and "$($buttons[4].ToolTip)" -match 'no virtual disk for 2016' -and @('Iso2022', 'Vhd2022', 'Iso2019', 'Vhd2019', 'Iso2016' | Where-Object { $cardRoot.FindName("prog$_").Visibility -ne 'Collapsed' }).Count -eq 0 -and [Windows.Controls.Grid]::GetColumn($cardRoot.FindName('status').Parent) -eq 2) 'Card 9 rows: 2022 and 2019 with Download .ISO / Download .VHD, 2016 with Download .ISO only; the .VHD buttons say it is not a .VHDX; hidden progress bars; status column on the right.'
+    }
+            if ($key -eq 'Vhd') {
         Assert ((($buttons | ForEach-Object Content) -join '|') -eq 'Download|Open page|Open C:\VHDimages|Create C:\VHDimages share' -and "$($buttons[3].ToolTip)" -match 'Authenticated Users can read it, Administrators have full control' -and $cardRoot.FindName('vhdFileName') -is [Windows.Documents.Run] -and $cardRoot.FindName('vhdProgress').Visibility -eq 'Collapsed' -and [Windows.Controls.Grid]::GetColumn($cardRoot.FindName('status').Parent) -eq 2) 'Card 8 looks like card 7 plus Create C:\VHDimages share: the same buttons, file name in the text, hidden progress bar and status column on the right.'
     }
     $cardRoot.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
@@ -558,12 +568,15 @@ $wacEnd = $source.IndexOf('function Update-GuestDisplayButtons', $wacStart)
     finally { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $downloads -Recurse -Force }
 }
 #Steps 7 and 8, Server 2025 ISO and VHDX downloads: BITS is mocked; the cards follow the job like Host Console step 2
-$imageStart = $source.IndexOf('#========== ADMIN STEPS 7 AND 8')
+$imageStart = $source.IndexOf('#========== ADMIN STEPS 7, 8 AND 9')
 $imageEnd = $source.IndexOf('function Update-GuestDisplayButtons', $imageStart)
 & {
-    $AdminLinks = @{ ServerIso = 'https://go.microsoft.com/fwlink/?linkid=2345730'; ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'; ServerVhd = 'https://go.microsoft.com/fwlink/?linkid=2345826' }
+    $AdminLinks = @{ ServerIso = 'https://go.microsoft.com/fwlink/?linkid=2345730'; ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'; ServerVhd = 'https://go.microsoft.com/fwlink/?linkid=2345826'
+                     Server2022Iso = 'https://example.test/2022iso'; Server2022Vhd = 'https://example.test/2022vhd'; Server2019Iso = 'https://example.test/2019iso'; Server2019Vhd = 'https://example.test/2019vhd'; Server2016Iso = 'https://example.test/2016iso' }
     . ([scriptblock]::Create($source.Substring($imageStart, $imageEnd - $imageStart)))
     Assert ($GuestImages.Iso.Folder -eq 'C:\ISOimages' -and $GuestImages.Vhd.Folder -eq 'C:\VHDimages' -and $GuestImages.Vhd.Extension -eq 'vhdx' -and $GuestImages.Vhd.Url -eq $AdminLinks.ServerVhd -and $VhdShareName -eq 'VHDimages') 'Step 7 saves the ISO in C:\ISOimages; step 8 the VHDX in C:\VHDimages (where Host Console step 8 copies it), shared as VHDimages.'
+    $prevSummary = @($PreviousImages.Keys | ForEach-Object { $p = $PreviousImages[$_]; "$_=$($p.Kind)|$($p.Extension)|$($p.Folder)|$($p.Url)|$([IO.Path]::GetExtension($p.Fallback))" }) -join ';'
+    Assert ($prevSummary -ceq 'Iso2022=ISO|iso|C:\ISOimages|https://example.test/2022iso|.iso;Vhd2022=VHD|vhd|C:\VHDimages|https://example.test/2022vhd|.vhd;Iso2019=ISO|iso|C:\ISOimages|https://example.test/2019iso|.iso;Vhd2019=VHD|vhd|C:\VHDimages|https://example.test/2019vhd|.vhd;Iso2016=ISO|iso|C:\ISOimages|https://example.test/2016iso|.ISO') 'Step 9 saves ISOs in C:\ISOimages and the 2022 and 2019 virtual disks as .vhd (not .vhdx) in C:\VHDimages; 2016 has an ISO only.'
     $iso = $GuestImages.Iso
     $iso.MinBytes = 1KB; $iso.FreeBytes = 1KB
     $iso.Folder = Join-Path ([IO.Path]::GetTempPath()) ('alf-isodl-' + [guid]::NewGuid().ToString('N'))
@@ -682,6 +695,37 @@ $imageEnd = $source.IndexOf('function Update-GuestDisplayButtons', $imageStart)
         Assert ((Test-Path -LiteralPath $vhdDest) -and $vhd.Card.status.Text -eq 'Not started' -and $vhd.Card.statusDetail.Text -match 'Server 2025 VHDX: created' -and $vhd.Card.download.Content -eq 'Download' -and (& $allEnabled) -and $vhd.Card.progress.Visibility -eq 'Collapsed') 'Once downloaded, the VHDX shows as created and Download stays available.'
         Open-GuestImageFolder $vhd
         Assert ($script:Opened -eq "explorer.exe `"$($vhd.Folder)`"") 'Open C:\VHDimages opens the folder in File Explorer.'
+
+        #Step 9: older versions share the two folders, so each card must count only its own version's files
+        $prevRoot = [Windows.Markup.XamlReader]::Parse($AdminPreviousXaml)
+        $script:PreviousCard = @{ numBack = $prevRoot.FindName('numBack'); status = $prevRoot.FindName('status'); statusDetail = $prevRoot.FindName('statusDetail') }
+        foreach ($key in $PreviousImages.Keys) {
+            $p = $PreviousImages[$key]
+            $p.Folder = if ($p.Kind -eq 'ISO') { $iso.Folder } else { $vhd.Folder }
+            $p.MinBytes = 1KB; $p.FreeBytes = 1KB
+            $p.Controls = @{ download = $prevRoot.FindName("btnPrev$key"); progress = $prevRoot.FindName("prog$key"); bar = $prevRoot.FindName("bar$key"); progText = $prevRoot.FindName("progText$key") }
+        }
+        foreach ($name in 'older.iso', 'tiny.iso', 'other.vhdx') { Remove-Item -LiteralPath (Join-Path $iso.Folder $name) -ErrorAction SilentlyContinue }
+        Update-GuestPreviousCard
+        Assert ($script:PreviousCard.status.Text -eq 'Not started' -and $script:PreviousCard.statusDetail.Text -ceq "Server 2022 ISO: missing`nServer 2022 VHD: missing`nServer 2019 ISO: missing`nServer 2019 VHD: missing`nServer 2016 ISO: missing" -and $PreviousImages.Vhd2022.Controls.download.Content -eq 'Download .VHD' -and $PreviousImages.Iso2016.Controls.download.Content -eq 'Download .ISO') 'Card 9 starts with one missing line per image and Download .ISO / Download .VHD buttons.'
+        $vhd2022Name = '20348.169.amd64fre.fe_release_svc_refresh.210806-2348_server_serverdatacentereval_en-us.vhd'
+        $script:DownloadName = $vhd2022Name
+        Invoke-GuestImageButton $PreviousImages.Vhd2022
+        $vhd2022Dest = Join-Path $vhd.Folder $vhd2022Name
+        Assert ($script:BitsArgs -eq "https://example.test/2022vhd|$vhd2022Dest.download|Foreground|ALF: Windows Server 2022 evaluation VHD" -and $script:NameArgs -eq 'https://example.test/2022vhd|vhd' -and $script:PreviousCard.status.Text -eq 'Downloading' -and $script:PreviousCard.statusDetail.Text -match "`nServer 2022 VHD: downloading`n" -and $PreviousImages.Vhd2022.Controls.download.Content -eq 'Cancel' -and $PreviousImages.Vhd2022.Controls.progress.Visibility -eq 'Visible' -and $PreviousImages.Vhd2022.Controls.progText.Text -eq 'VHD: Connecting...' -and $PreviousImages.Iso2022.Controls.progress.Visibility -eq 'Collapsed') 'Download .VHD starts a BITS job for the 2022 .vhd into C:\VHDimages; only that image''s button becomes Cancel and only its progress bar shows.'
+        $script:Job.JobState = 'Transferred'; $script:JobBytes = 2KB
+        Update-GuestPreviousCard
+        Assert ((Test-Path -LiteralPath $vhd2022Dest) -and $script:PreviousCard.status.Text -eq '1 of 5 downloaded' -and $script:PreviousCard.statusDetail.Text -match "`nServer 2022 VHD: created`n" -and $PreviousImages.Vhd2022.Controls.download.Content -eq 'Download .VHD' -and $PreviousImages.Vhd2022.Controls.progress.Visibility -eq 'Collapsed') 'A finished download shows as created, and the card counts how many of the five are there.'
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'SERVER_EVAL_x64FRE_en-us.iso'), [byte[]]::new(2KB))
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder '17763.3650.221105-1748.rs5_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'), [byte[]]::new(2KB))
+        [IO.File]::WriteAllBytes((Join-Path $iso.Folder 'Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO'), [byte[]]::new(2KB))
+        Remove-Item -LiteralPath $vhdDest
+        Update-GuestPreviousCard
+        $isoState = Get-GuestImageFileState $iso; $vhdState = Get-GuestImageFileState $vhd
+        Assert ($script:PreviousCard.statusDetail.Text -ceq "Server 2022 ISO: created`nServer 2022 VHD: created`nServer 2019 ISO: created`nServer 2019 VHD: missing`nServer 2016 ISO: created" -and $script:PreviousCard.status.Text -eq '4 of 5 downloaded' -and $isoState.Word -eq 'missing' -and $vhdState.Word -eq 'missing') 'Each version counts only its own file: older ISOs and the 2022 .vhd are not taken for the 2025 ISO or VHDX, and the 2019 ISO is not taken for 2022.'
+        [IO.File]::WriteAllBytes((Join-Path $vhd.Folder '17763.737.amd64fre.rs5_release_svc_refresh.190906-2324_server_serverdatacentereval_en-us_1.vhd'), [byte[]]::new(2KB))
+        Update-GuestPreviousCard
+        Assert ($script:PreviousCard.status.Text -eq 'Done' -and (& $color $script:PreviousCard.numBack.Background) -eq '#FF107C10') 'With all five older images there, card 9 is Done (green number).'
     }
     finally {
         foreach ($folder in $iso.Folder, $vhd.Folder) { if ($folder -and (Test-Path -LiteralPath $folder)) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue } }

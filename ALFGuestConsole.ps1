@@ -1,8 +1,8 @@
-# Version: ALF Lab Builder 2.2.12
+# Version: ALF Lab Builder 2.2.14
 # Shared DC/admin/node console. Completion is detected from this guest.
 param([Parameter(Mandatory = $true)][ValidateSet('DC', 'Admin', 'Node')][string]$Role)
 
-$ALFVersion = '2.2.12'
+$ALFVersion = '2.2.14'
 $Here = $PSScriptRoot
 #Lab names shown on the cards - the admin station name and domain are filled in by the Planning Console's "Roll out scripts"
 $DCName = 'ContosoDC1'
@@ -174,6 +174,12 @@ $AdminLinks = [ordered]@{
     ServerIsoPage = 'https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025'
     #"Download Windows Server 2025 VHD 64-bit (en-US)" - the same link as Host Console step 2 ($ServerVhdUrl in 01)
     ServerVhd     = 'https://go.microsoft.com/fwlink/?linkid=2345826&clcid=0x409&culture=en-us&country=us'
+    #Older versions (step 9), en-US, from the Evaluation Center pages download-windows-server-2022, -2019 and -2016
+    Server2022Iso = 'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US'
+    Server2022Vhd = 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'
+    Server2019Iso = 'https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=0x409&culture=en-us&country=US'
+    Server2019Vhd = 'https://go.microsoft.com/fwlink/p/?linkid=2195334&clcid=0x409&culture=en-us&country=us'
+    Server2016Iso = 'https://go.microsoft.com/fwlink/p/?LinkID=2195174&clcid=0x409&culture=en-us&country=US'
 }
 function Open-GuestLink([string]$Name, [string]$Url) {
     try {
@@ -358,25 +364,48 @@ function Invoke-GuestWacButton {
     Update-GuestWacCard
 }
 
-#========== ADMIN STEPS 7 AND 8: WINDOWS SERVER 2025 EVALUATION ISO AND VHDX (BITS) ==========
+#========== ADMIN STEPS 7, 8 AND 9: WINDOWS SERVER EVALUATION ISOS AND VIRTUAL DISKS (BITS) ==========
 #Like Host Console step 2: each image downloads with BITS under Microsoft's file name. BITS keeps going if
 #this console is closed; the file is <name>.download until it is complete.
-#Step 7 saves the install ISO in C:\ISOimages. Step 8 checks for the VHDX in C:\VHDimages - Host Console step 8
-#copies it there when its box is ticked - downloads it if it isn't there, and shares the folder so it can be
-#used to define an Azure Local VM image by hand.
-#LEARN: The functions below take one of these tables, so both cards work the same way. Download holds the
+#Step 7 saves the 2025 install ISO in C:\ISOimages. Step 8 checks for the 2025 VHDX in C:\VHDimages - Host Console
+#step 8 copies it there when its box is ticked - downloads it if it isn't there, and shares the folder so it can be
+#used to define an Azure Local VM image by hand. Step 9 downloads older versions into the same two folders.
+#LEARN: The functions below take one of these tables, so all the cards work the same way. Download holds the
 #       running download (JobId, Temp, Dest, Started, Bytes, Total, State, LastTime, LastBytes, Speed).
 #       Fallback is the published file name, shown in the card's text until the folder has an image.
+#       Patterns tell the versions apart in a shared folder (the 2022 ISO's name has no build number).
+#       Windows Server 2022 and 2019 come as .vhd, the older virtual disk format; 2025 comes as .vhdx.
 $GuestImages = [ordered]@{
-    Iso = @{ Name = 'Windows Server 2025 evaluation ISO'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; HasShare = $false
+    Iso = @{ Name = 'Windows Server 2025 evaluation ISO'; Label = 'Server 2025 ISO'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; Patterns = @('26100*'); HasShare = $false
              Url = $AdminLinks.ServerIso; Fallback = '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'
              MinBytes = 5GB; FreeBytes = 9GB    #about 7.6 GB; anything smaller is an error page or an unfinished file
              JobName = 'ALF: Windows Server 2025 evaluation ISO'; Download = $null; Error = ''; Card = $null; Timer = $null }
-    Vhd = @{ Name = 'Windows Server 2025 evaluation VHDX'; Kind = 'VHDX'; Folder = 'C:\VHDimages'; Extension = 'vhdx'; HasShare = $true
+    Vhd = @{ Name = 'Windows Server 2025 evaluation VHDX'; Label = 'Server 2025 VHDX'; Kind = 'VHDX'; Folder = 'C:\VHDimages'; Extension = 'vhdx'; Patterns = @('26100*'); HasShare = $true
              Url = $AdminLinks.ServerVhd; Fallback = '26100.1742.amd64fre.ge_release_svc_refresh.240906-0331_server_serverdatacentereval_en-us.vhdx'
              MinBytes = 5GB; FreeBytes = 13GB   #about 10.8 GB
              JobName = 'ALF: Windows Server 2025 evaluation VHDX'; Download = $null; Error = ''; Card = $null; Timer = $null }
 }
+#Step 9's images, one row per version (Row = the version shown on the card). Sizes: 2022 ISO 4.7 GB, VHD 9.5 GB;
+#2019 ISO 5.3 GB, VHD 8.3 GB; 2016 ISO 6.5 GB (Microsoft publishes no virtual disk for 2016).
+$PreviousImages = [ordered]@{
+    Iso2022 = @{ Name = 'Windows Server 2022 evaluation ISO'; Label = 'Server 2022 ISO'; Row = '2022'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; Patterns = @('20348*', 'SERVER_EVAL_x64FRE_en-us.iso')
+                 Url = $AdminLinks.Server2022Iso; Fallback = 'SERVER_EVAL_x64FRE_en-us.iso'; MinBytes = 3GB; FreeBytes = 6GB
+                 JobName = 'ALF: Windows Server 2022 evaluation ISO'; Download = $null; Error = ''; Card = $null; Timer = $null }
+    Vhd2022 = @{ Name = 'Windows Server 2022 evaluation VHD'; Label = 'Server 2022 VHD'; Row = '2022'; Kind = 'VHD'; Folder = 'C:\VHDimages'; Extension = 'vhd'; Patterns = @('20348*')
+                 Url = $AdminLinks.Server2022Vhd; Fallback = '20348.169.amd64fre.fe_release_svc_refresh.210806-2348_server_serverdatacentereval_en-us.vhd'; MinBytes = 5GB; FreeBytes = 11GB
+                 JobName = 'ALF: Windows Server 2022 evaluation VHD'; Download = $null; Error = ''; Card = $null; Timer = $null }
+    Iso2019 = @{ Name = 'Windows Server 2019 evaluation ISO'; Label = 'Server 2019 ISO'; Row = '2019'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; Patterns = @('17763*')
+                 Url = $AdminLinks.Server2019Iso; Fallback = '17763.3650.221105-1748.rs5_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso'; MinBytes = 3GB; FreeBytes = 7GB
+                 JobName = 'ALF: Windows Server 2019 evaluation ISO'; Download = $null; Error = ''; Card = $null; Timer = $null }
+    Vhd2019 = @{ Name = 'Windows Server 2019 evaluation VHD'; Label = 'Server 2019 VHD'; Row = '2019'; Kind = 'VHD'; Folder = 'C:\VHDimages'; Extension = 'vhd'; Patterns = @('17763*')
+                 Url = $AdminLinks.Server2019Vhd; Fallback = '17763.737.amd64fre.rs5_release_svc_refresh.190906-2324_server_serverdatacentereval_en-us_1.vhd'; MinBytes = 5GB; FreeBytes = 10GB
+                 JobName = 'ALF: Windows Server 2019 evaluation VHD'; Download = $null; Error = ''; Card = $null; Timer = $null }
+    Iso2016 = @{ Name = 'Windows Server 2016 evaluation ISO'; Label = 'Server 2016 ISO'; Row = '2016'; Kind = 'ISO'; Folder = 'C:\ISOimages'; Extension = 'iso'; Patterns = @('14393*', 'Windows_Server_2016*')
+                 Url = $AdminLinks.Server2016Iso; Fallback = 'Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO'; MinBytes = 3GB; FreeBytes = 8GB
+                 JobName = 'ALF: Windows Server 2016 evaluation ISO'; Download = $null; Error = ''; Card = $null; Timer = $null }
+}
+$script:PreviousCard = $null
+$script:PreviousTimer = $null
 $VhdShareName = 'VHDimages'
 $script:VhdShareError = ''
 
@@ -387,7 +416,7 @@ function Format-GuestDuration([double]$Seconds) {
 }
 function Start-GuestImageDownload($Image) {
     $what = $Image.Name
-    $existing = Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes
+    $existing = Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes $Image.Patterns
     if ($existing -and [Windows.MessageBox]::Show($window, "$($existing.FullName) is already there.`n`nDownload the $what again?", $what, 'YesNo', 'Question') -ne 'Yes') { return }
     if (-not (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue)) {
         $Image.Error = 'BITS is not available here.'
@@ -501,18 +530,24 @@ function Get-GuestImageProgressText($Download) {
     }
     return $text
 }
+#One image's state and status word: Running "downloading n %", Done "created", Failed "failed - see the log" or
+#NotDone "missing". Also keeps the file found in $Image.File.
+function Get-GuestImageFileState($Image) {
+    $dl = $Image.Download
+    $Image.File = if ($dl) { $null } else { Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes $Image.Patterns }
+    if ($dl) { return @{ State = 'Running'; Word = $(if ($dl.Total -gt 0) { "downloading {0:N0} %" -f (100.0 * $dl.Bytes / $dl.Total) } else { 'downloading' }) } }
+    if ($Image.File) { return @{ State = 'Done'; Word = 'created' } }
+    if ($Image.Error) { return @{ State = 'Failed'; Word = 'failed - see the log' } }
+    return @{ State = 'NotDone'; Word = 'missing' }
+}
 #Status lines for card 7 or 8, the same on both: "Folder C:\ISOimages: created", "Server 2025 ISO: missing", and on
 #card 8 "Share \\<admin station>\VHDimages: created". The file name is shown in the card's text, not here (it is long).
-#Also keeps the file found in $Image.File and, on card 8, the share in $Image.Share.
+#On card 8 also keeps the share in $Image.Share.
 function Get-GuestImageCheck($Image) {
-    $dl = $Image.Download
-    $Image.File = if ($dl) { $null } else { Get-ALFGuestImageFile $Image.Folder $Image.Extension $Image.MinBytes }
+    $fileState = Get-GuestImageFileState $Image
+    $state = $fileState.State
     $folderWord = if (Test-Path -LiteralPath $Image.Folder -PathType Container) { 'created' } else { 'missing' }
-    if ($dl) { $state = 'Running'; $fileWord = if ($dl.Total -gt 0) { "downloading {0:N0} %" -f (100.0 * $dl.Bytes / $dl.Total) } else { 'downloading' } }
-    elseif ($Image.File) { $state = 'Done'; $fileWord = 'created' }
-    elseif ($Image.Error) { $state = 'Failed'; $fileWord = 'failed - see the log' }
-    else { $state = 'NotDone'; $fileWord = 'missing' }
-    $lines = @("Folder $($Image.Folder): $folderWord", "Server 2025 $($Image.Kind): $fileWord")
+    $lines = @("Folder $($Image.Folder): $folderWord", "$($Image.Label): $($fileState.Word)")
     if ($Image.HasShare) {
         $Image.Share = Get-GuestVhdShare
         $shareWord = if ($script:VhdShareError) { 'failed - see the log' } else { $Image.Share.Text }
@@ -597,26 +632,50 @@ function Update-GuestImageCard($Image) {
     Set-GuestCardState $card $check
     if ($check.State -eq 'Running') { $card.status.Text = 'Downloading' }
     $card.fileName.Text = Get-GuestImageFileName $Image
+    Update-GuestImageProgress $Image $card 'Download' ''
+    if ($Image.Timer) { if ($Image.Download) { if (-not $Image.Timer.IsEnabled) { $Image.Timer.Start() } } else { $Image.Timer.Stop() } }
+}
+#The download button (Cancel while downloading) and the progress bar and line of one image.
+#Controls holds download, progress, bar and progText; Prefix starts the progress line (card 9 shows two bars per row).
+function Update-GuestImageProgress($Image, $Controls, [string]$DownloadText, [string]$Prefix) {
     if ($Image.Download) {
-        $card.download.Content = 'Cancel'
-        $card.progress.Visibility = 'Visible'
-        $card.bar.IsIndeterminate = $Image.Download.Total -le 0
-        if ($Image.Download.Total -gt 0) { $card.bar.Value = [math]::Min(100, 100.0 * $Image.Download.Bytes / $Image.Download.Total) }
-        $card.progText.Text = Get-GuestImageProgressText $Image.Download
-        if ($Image.Timer -and -not $Image.Timer.IsEnabled) { $Image.Timer.Start() }
+        $Controls.download.Content = 'Cancel'
+        $Controls.progress.Visibility = 'Visible'
+        $Controls.bar.IsIndeterminate = $Image.Download.Total -le 0
+        if ($Image.Download.Total -gt 0) { $Controls.bar.Value = [math]::Min(100, 100.0 * $Image.Download.Bytes / $Image.Download.Total) }
+        $Controls.progText.Text = $Prefix + (Get-GuestImageProgressText $Image.Download)
     }
     else {
-        $card.download.Content = 'Download'
-        $card.progress.Visibility = 'Collapsed'
-        if ($Image.Timer) { $Image.Timer.Stop() }
+        $Controls.download.Content = $DownloadText
+        $Controls.progress.Visibility = 'Collapsed'
     }
+}
+#Paints card 9 (older versions): each row's buttons and progress, and one status line per image on the right.
+#The card is Done when all five are there, and otherwise says how many are; it refreshes every second while downloading.
+function Update-GuestPreviousCard {
+    $card = $script:PreviousCard
+    if (-not $card) { return }
+    $lines = @(); $states = @()
+    foreach ($image in $PreviousImages.Values) {
+        Update-GuestImageDownload $image
+        $fileState = Get-GuestImageFileState $image
+        $states += $fileState.State
+        $lines += "$($image.Label): $($fileState.Word)"
+        Update-GuestImageProgress $image $image.Controls "Download .$($image.Kind)" "$($image.Kind): "
+    }
+    $done = @($states | Where-Object { $_ -eq 'Done' }).Count
+    $state = if ($states -contains 'Running') { 'Running' } elseif ($states -contains 'Failed') { 'Failed' } elseif ($done -eq $states.Count) { 'Done' } else { 'NotDone' }
+    Set-GuestCardState $card (New-ALFGuestCheck $state ($lines -join "`n"))
+    if ($state -eq 'Running') { $card.status.Text = 'Downloading' }
+    elseif ($state -eq 'NotDone' -and $done) { $card.status.Text = "$done of $($states.Count) downloaded" }
+    if ($script:PreviousTimer) { if ($state -eq 'Running') { if (-not $script:PreviousTimer.IsEnabled) { $script:PreviousTimer.Start() } } else { $script:PreviousTimer.Stop() } }
 }
 function Invoke-GuestImageButton($Image) {
     if ($Image.Download) {
         if ([Windows.MessageBox]::Show($window, "Stop downloading the $($Image.Name)?", $Image.Name, 'YesNo', 'Question') -eq 'Yes') { Stop-GuestImageDownload $Image 'download cancelled.' }
     }
     else { Start-GuestImageDownload $Image }
-    Update-GuestImageCard $Image
+    if ($Image.Controls) { Update-GuestPreviousCard } else { Update-GuestImageCard $Image }
 }
 function Update-GuestDisplayButtons {
     if ($Role -eq 'Node') { return }
@@ -796,6 +855,7 @@ function Refresh-GuestStatus {
     Update-GuestDomainNote
     Update-GuestWacCard
     foreach ($image in $GuestImages.Values) { Update-GuestImageCard $image }
+    Update-GuestPreviousCard
 }
 #The Admin console's "Wait until ContosoDC1..." note: yellow until the planned domain answers on the DC, then grey.
 #Only the colour and the status line change; it never enables or disables a step.
@@ -1129,8 +1189,9 @@ $NodeDetailsXaml = @'
   </Border>
 </Grid>
 '@
-#Admin cards 4 (Windows Admin Center), 6 (deployment troubleshooter), 7 (Server 2025 ISO) and 8 (Server 2025 VHDX and its share):
-#numbered in line with the steps. Cards 4, 7 and 8 have a status on the right (Update-GuestWacCard, Update-GuestImageCard); card 6 has none.
+#Admin cards 4 (Windows Admin Center), 6 (deployment troubleshooter), 7 (Server 2025 ISO), 8 (Server 2025 VHDX and its share)
+#and 9 (older versions): numbered in line with the steps. Cards 4, 7, 8 and 9 have a status on the right (Update-GuestWacCard,
+#Update-GuestImageCard, Update-GuestPreviousCard); card 6 has none.
 $AdminWacXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
@@ -1249,6 +1310,66 @@ $AdminVhdXaml = @'
   </Grid>
 </Border>
 '@
+#Admin card 9: older Windows Server evaluation images (Update-GuestPreviousCard). One row per version; each image has a
+#Download .ISO / Download .VHD button and its own progress bar under the row. 2022 and 2019 publish .vhd disks
+#(the older format), not .vhdx; 2016 publishes no virtual disk.
+$AdminPreviousXaml = @'
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        BorderBrush="#DDDDDD" BorderThickness="1" Background="White" CornerRadius="4" Padding="10" Margin="0,0,0,6">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
+    <Border Name="numBack" Width="34" Height="34" CornerRadius="17" Background="#0B5394" VerticalAlignment="Top">
+      <TextBlock Name="num" Foreground="White" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="4,0,12,0">
+      <TextBlock Text="Download previous versions of Windows Server evaluation images" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <StackPanel Name="row2022" Orientation="Horizontal" Margin="0,6,0,0">
+        <TextBlock Text="Windows Server 2022" Width="170" VerticalAlignment="Center" Foreground="#444444"/>
+        <Button Name="btnPrevIso2022" Content="Download .ISO" Width="140" Height="30" Margin="0,0,8,0"
+                ToolTip="Download the Windows Server 2022 evaluation ISO (64-bit, English, about 4.7 GB) with BITS into C:\ISOimages. If it is already there, it asks first."/>
+        <Button Name="btnPrevVhd2022" Content="Download .VHD" Width="140" Height="30"
+                ToolTip="Download the Windows Server 2022 evaluation virtual disk with BITS into C:\VHDimages. Microsoft publishes it as a .vhd (the older format), not a .vhdx (64-bit, English, about 9.5 GB). If it is already there, it asks first."/>
+      </StackPanel>
+      <StackPanel Name="progIso2022" Margin="170,4,0,0" Visibility="Collapsed">
+        <ProgressBar Name="barIso2022" Height="14" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="progTextIso2022" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Name="progVhd2022" Margin="170,4,0,0" Visibility="Collapsed">
+        <ProgressBar Name="barVhd2022" Height="14" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="progTextVhd2022" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Name="row2019" Orientation="Horizontal" Margin="0,6,0,0">
+        <TextBlock Text="Windows Server 2019" Width="170" VerticalAlignment="Center" Foreground="#444444"/>
+        <Button Name="btnPrevIso2019" Content="Download .ISO" Width="140" Height="30" Margin="0,0,8,0"
+                ToolTip="Download the Windows Server 2019 evaluation ISO (64-bit, English, about 5.3 GB) with BITS into C:\ISOimages. If it is already there, it asks first."/>
+        <Button Name="btnPrevVhd2019" Content="Download .VHD" Width="140" Height="30"
+                ToolTip="Download the Windows Server 2019 evaluation virtual disk with BITS into C:\VHDimages. Microsoft publishes it as a .vhd (the older format), not a .vhdx (64-bit, English, about 8.3 GB). If it is already there, it asks first."/>
+      </StackPanel>
+      <StackPanel Name="progIso2019" Margin="170,4,0,0" Visibility="Collapsed">
+        <ProgressBar Name="barIso2019" Height="14" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="progTextIso2019" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Name="progVhd2019" Margin="170,4,0,0" Visibility="Collapsed">
+        <ProgressBar Name="barVhd2019" Height="14" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="progTextVhd2019" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Name="row2016" Orientation="Horizontal" Margin="0,6,0,0">
+        <TextBlock Text="Windows Server 2016" Width="170" VerticalAlignment="Center" Foreground="#444444"/>
+        <Button Name="btnPrevIso2016" Content="Download .ISO" Width="140" Height="30"
+                ToolTip="Download the Windows Server 2016 evaluation ISO (64-bit, English, about 6.5 GB) with BITS into C:\ISOimages. If it is already there, it asks first. Microsoft publishes no virtual disk for 2016."/>
+      </StackPanel>
+      <StackPanel Name="progIso2016" Margin="170,4,0,0" Visibility="Collapsed">
+        <ProgressBar Name="barIso2016" Height="14" Minimum="0" Maximum="100" Foreground="#0B5394"/>
+        <TextBlock Name="progTextIso2016" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+      <TextBlock Name="status" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Name="statusDetail" Foreground="Gray" FontSize="13" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
+</Border>
+'@
 $AdminWaitXaml = @'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         BorderBrush="#DDBE5C" BorderThickness="1" Background="#FFF6D5" CornerRadius="4" Padding="10,6" Margin="0,0,0,6">
@@ -1354,6 +1475,17 @@ if ($Role -eq 'Admin') {
         $image.Timer.Interval = [TimeSpan]::FromSeconds(1)
         $image.Timer.Add_Tick({ Update-GuestImageCard $image }.GetNewClosure())
     }
+    $adminPrevious = Add-GuestInfoCard $AdminPreviousXaml
+    $script:PreviousCard = @{ numBack = $adminPrevious.FindName('numBack'); status = $adminPrevious.FindName('status'); statusDetail = $adminPrevious.FindName('statusDetail') }
+    foreach ($key in $PreviousImages.Keys) {
+        $image = $PreviousImages[$key]
+        $ui["btnPrev$key"] = $adminPrevious.FindName("btnPrev$key")
+        $image.Controls = @{ download = $ui["btnPrev$key"]; progress = $adminPrevious.FindName("prog$key"); bar = $adminPrevious.FindName("bar$key"); progText = $adminPrevious.FindName("progText$key") }
+        $ui["btnPrev$key"].Add_Click({ Invoke-GuestImageButton $image }.GetNewClosure())
+    }
+    $script:PreviousTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:PreviousTimer.Interval = [TimeSpan]::FromSeconds(1)
+    $script:PreviousTimer.Add_Tick({ Update-GuestPreviousCard })
 }
 $ui.btnRefresh.Add_Click({ Refresh-GuestStatus })
 $ui.btnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$Here`"" })
@@ -1376,11 +1508,11 @@ Write-GuestLog 'Status is detected from this guest. Reopen the console after any
 if ($Role -eq 'Admin') {
     Import-Module BitsTransfer -ErrorAction SilentlyContinue
     Resume-GuestWacDownload
-    foreach ($image in $GuestImages.Values) { Resume-GuestImageDownload $image }
+    foreach ($image in @($GuestImages.Values) + @($PreviousImages.Values)) { Resume-GuestImageDownload $image }
 }
 $work = [Windows.SystemParameters]::WorkArea
 $window.Width = [Math]::Min($window.Width, $work.Width)
 $window.Height = [Math]::Min($window.Height, $work.Height)
 Refresh-GuestStatus
 $timer.Start()
-try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() }; foreach ($image in $GuestImages.Values) { if ($image.Timer) { $image.Timer.Stop() } } }
+try { $window.ShowDialog() | Out-Null } finally { $timer.Stop(); if ($script:WacTimer) { $script:WacTimer.Stop() }; foreach ($image in $GuestImages.Values) { if ($image.Timer) { $image.Timer.Stop() } }; if ($script:PreviousTimer) { $script:PreviousTimer.Stop() } }
