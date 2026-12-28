@@ -269,7 +269,7 @@ foreach ($name in 'Save-GuestState','Update-GuestTargetVersionEditor','Resolve-G
 }
 Assert ((Resolve-GuestReplacedTargetVersion '12.2602.1002.10') -eq '12.2602.1002.10' -and (Resolve-GuestReplacedTargetVersion '') -eq '') 'A version that was not replaced is applied as typed without a prompt.'
 function Refresh-GuestStatus {}
-$Role = 'Node'; $ALFVersion = '2.2.14'
+$Role = 'Node'; $ALFVersion = '2.2.15'
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) ('ALF-TargetState-' + [guid]::NewGuid().ToString('N') + '.json')
 $script:Records = @{ Arc=@{Started='start';ResultPath='receipt'} }
 try {

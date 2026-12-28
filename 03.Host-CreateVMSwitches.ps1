@@ -1,9 +1,10 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.14   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.15   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 03.Host-CreateVMSwitches.ps1
 # Creates the lab virtual switches on the Hyper-V host
 #
-#   InternalSwitchNAT - management/compute traffic, internet access through NAT
+#   InternalSwitchNAT - management/compute traffic, internet access through NAT;
+#                       the host's adapter on it is in trunk mode, VLANs 0-750 ($NATTrunkVlans below)
 #   StorageSwitch     - storage traffic, node-to-node only (no host, no internet)
 #   Microsoft NDIS Capture is turned off on both ($NdisCapture below)
 #
@@ -34,8 +35,27 @@ $FirewallRuleName = "Allow ICMPv4 from AzLocal lab"
 #$false = off (default). Set $true and run this script again to capture lab traffic (for example with netsh trace).
 $NdisCapture = $false
 
+#VLANs on the host's adapter on the NAT switch (vEthernet (InternalSwitchNAT)): trunk mode, these VLAN IDs allowed,
+#untagged traffic treated as the native VLAN
+$NATTrunkVlans  = "0-750"
+$NATNativeVlan  = 0
+
 ####### End of variables ######################
 
+
+#LEARN: A trunk port carries traffic for many VLANs, each frame tagged with its VLAN ID - like the uplink between two
+#       physical switches. Set-VMNetworkAdapterVlan -ManagementOS puts the host's own adapter on the switch in trunk
+#       mode: frames tagged with an allowed VLAN ID pass, and untagged frames count as the native VLAN (0 = untagged).
+#       Running the script again leaves the setting alone if it is already right.
+function Set-ALFHostTrunk([string]$AdapterName, [string]$AllowedVlans, [int]$NativeVlan) {
+    $vlan = Get-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $AdapterName -ErrorAction Stop
+    if ("$($vlan.OperationMode)" -eq 'Trunk' -and "$($vlan.AllowedVlanIdListString)" -eq $AllowedVlans -and [int]$vlan.NativeVlanId -eq $NativeVlan) {
+        Write-Host "    Already trunk, VLANs $AllowedVlans, native VLAN $NativeVlan - skipping" -ForegroundColor Yellow
+        return
+    }
+    Set-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $AdapterName -Trunk -AllowedVlanIdList $AllowedVlans -NativeVlanId $NativeVlan -ErrorAction Stop
+    Write-Host "    $AdapterName set to trunk, VLANs $AllowedVlans, native VLAN $NativeVlan" -ForegroundColor Cyan
+}
 
 #LEARN: NDIS Capture is a monitoring extension: it lets packet-capture tools see traffic crossing the virtual
 #       switch, including VM-to-VM traffic that never reaches a physical NIC. It can't change or drop packets.
@@ -76,6 +96,10 @@ if (Get-VMSwitch -Name $NATSwitchName -ErrorAction SilentlyContinue) {
 } else {
     New-VMSwitch -Name $NATSwitchName -SwitchType Internal | Out-Null
 }
+
+#Trunk mode on the host's adapter on that switch, so VLAN-tagged lab traffic passes
+Write-Host "  Set $NATSwitchName host adapter to trunk mode (VLANs $NATTrunkVlans, native VLAN $NATNativeVlan)" -ForegroundColor Cyan
+Set-ALFHostTrunk $NATSwitchName $NATTrunkVlans $NATNativeVlan
 
 #Assign the gateway IP to the host's adapter on that switch
 $HostAdapter = "vEthernet ($NATSwitchName)"
@@ -123,6 +147,7 @@ foreach ($switchName in $NATSwitchName, $StorageSwitchName) { Set-ALFSwitchCaptu
 #========== VERIFY ==========
 Write-Host "  Verify" -ForegroundColor Cyan
 Get-VMSwitch | Format-Table Name, SwitchType -AutoSize
+Get-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $NATSwitchName | Format-Table ParentAdapter, OperationMode, NativeVlanId, AllowedVlanIdListString -AutoSize
 Get-NetIPAddress -InterfaceAlias $HostAdapter -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize
 Get-NetNat | Format-Table Name, InternalIPInterfaceAddressPrefix -AutoSize
 

@@ -57,6 +57,26 @@ foreach ($case in @(
     if (($script:Changes -join ';') -ne $case.Change) { throw "NDIS Capture from '$($case.Now)' to $($case.Want): expected '$($case.Change)', got '$($script:Changes -join ';')'." }
     $passed++
 }
+
+#Script 03 puts the host's adapter on InternalSwitchNAT in trunk mode, VLANs 0-750, native VLAN 0, and leaves it alone when already set
+$trunkVlans = $switchAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -in '$NATTrunkVlans', '$NATNativeVlan' } | ForEach-Object { "$($_.Left.Extent.Text)=$($_.Right.Extent.Text)" }
+$trunkCallAt = $switchAst.Extent.Text.IndexOf('Set-ALFHostTrunk $NATSwitchName $NATTrunkVlans $NATNativeVlan')
+if (($trunkVlans -join ';') -ne '$NATTrunkVlans="0-750";$NATNativeVlan=0' -or $trunkCallAt -lt $switchAst.Extent.Text.IndexOf('New-VMSwitch -Name $NATSwitchName') -or $trunkCallAt -gt $switchAst.Extent.Text.IndexOf('New-NetNat')) { throw 'Script 03 must set the InternalSwitchNAT host adapter to trunk VLANs 0-750, native VLAN 0, right after creating the switch.' }
+$passed++
+. ([scriptblock]::Create($switchAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-ALFHostTrunk' }, $true)[0].Extent.Text))
+function Get-VMNetworkAdapterVlan { param([switch]$ManagementOS, $VMNetworkAdapterName, $ErrorAction) $script:Asked = "$ManagementOS|$VMNetworkAdapterName"; $script:Vlan }
+function Set-VMNetworkAdapterVlan { param([switch]$ManagementOS, $VMNetworkAdapterName, [switch]$Trunk, $AllowedVlanIdList, $NativeVlanId, $ErrorAction) $script:Changes += "ManagementOS=$ManagementOS $VMNetworkAdapterName Trunk=$Trunk $AllowedVlanIdList native $NativeVlanId" }
+foreach ($case in @(
+    @{ Now = [pscustomobject]@{ OperationMode = 'Untagged'; AllowedVlanIdListString = ''; NativeVlanId = 0 }; Change = 'ManagementOS=True InternalSwitchNAT Trunk=True 0-750 native 0' },
+    @{ Now = [pscustomobject]@{ OperationMode = 'Trunk'; AllowedVlanIdListString = '0-100'; NativeVlanId = 0 }; Change = 'ManagementOS=True InternalSwitchNAT Trunk=True 0-750 native 0' },
+    @{ Now = [pscustomobject]@{ OperationMode = 'Trunk'; AllowedVlanIdListString = '0-750'; NativeVlanId = 10 }; Change = 'ManagementOS=True InternalSwitchNAT Trunk=True 0-750 native 0' },
+    @{ Now = [pscustomobject]@{ OperationMode = 'Trunk'; AllowedVlanIdListString = '0-750'; NativeVlanId = 0 }; Change = '' }
+)) {
+    $script:Vlan = $case.Now; $script:Changes = @()
+    Set-ALFHostTrunk 'InternalSwitchNAT' '0-750' 0
+    if (($script:Changes -join ';') -ne $case.Change -or $script:Asked -ne 'True|InternalSwitchNAT') { throw "Host trunk from $($case.Now.OperationMode) $($case.Now.AllowedVlanIdListString) native $($case.Now.NativeVlanId): expected '$($case.Change)', got '$($script:Changes -join ';')'." }
+    $passed++
+}
 #Script 04adm enlarges the admin station's copied VHDX to $SystemDiskSize (100 GB) and extends C: before the VM starts
 $tokens = $null; $errors = $null
 $admAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '04adm.Host-CreateAdminStationVM.ps1'), [ref]$tokens, [ref]$errors)
