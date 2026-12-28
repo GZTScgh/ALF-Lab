@@ -57,4 +57,44 @@ foreach ($case in @(
     if (($script:Changes -join ';') -ne $case.Change) { throw "NDIS Capture from '$($case.Now)' to $($case.Want): expected '$($case.Change)', got '$($script:Changes -join ';')'." }
     $passed++
 }
+#Script 04adm enlarges the admin station's copied VHDX to $SystemDiskSize (100 GB) and extends C: before the VM starts
+$tokens = $null; $errors = $null
+$admAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root '04adm.Host-CreateAdminStationVM.ps1'), [ref]$tokens, [ref]$errors)
+$sizeSetting = $admAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$SystemDiskSize' } | Select-Object -First 1
+$copyAt = $admAst.Extent.Text.IndexOf('Copy-Item -Path $SourceVhd -Destination $VhdPath')
+$expandAt = $admAst.Extent.Text.IndexOf('Expand-ALFSystemDisk $VhdPath $SystemDiskSize')
+$newVmAt = $admAst.Extent.Text.IndexOf('New-VM -Name $VMName')
+if ($sizeSetting.Right.Extent.Text -ne '100GB' -or -not ($copyAt -gt 0 -and $copyAt -lt $expandAt -and $expandAt -lt $newVmAt)) { throw 'Script 04adm must enlarge the copied VHDX to 100 GB after copying it and before creating the VM.' }
+$passed++
+& {
+    . ([scriptblock]::Create($admAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Expand-ALFSystemDisk' }, $true)[0].Extent.Text))
+    function Write-Host { param($Object, $ForegroundColor) $script:Out += "$Object" }
+    function Write-Warning { param($Message) $script:Out += "WARNING: $Message" }
+    function Get-VHD { param($Path) [pscustomobject]@{ Size = $script:VhdSize } }
+    function Resize-VHD { param($Path, $SizeBytes) $script:Steps += "Resize-VHD $SizeBytes"; $script:VhdSize = $SizeBytes }
+    function Mount-VHD { param($Path, [switch]$NoDriveLetter, [switch]$Passthru) $script:Steps += "Mount NoDriveLetter=$NoDriveLetter"; [pscustomobject]@{ Number = 7 } }
+    function Get-Disk { param([Parameter(ValueFromPipeline)]$InputObject) process { [pscustomobject]@{ Number = 7; IsOffline = $script:Offline } } }
+    function Set-Disk { param($Number, $IsOffline) $script:Steps += "Online $Number" }
+    function Get-Partition { param($DiskNumber) $script:Parts }
+    function Get-PartitionSupportedSize { param($DiskNumber, $PartitionNumber) [pscustomobject]@{ SizeMax = $script:Max } }
+    function Resize-Partition { param($DiskNumber, $PartitionNumber, $Size) $script:Steps += "Resize-Partition $DiskNumber/$PartitionNumber $Size" }
+    function Dismount-VHD { param($Path) $script:Steps += 'Dismount' }
+    $gpt = @([pscustomobject]@{ PartitionNumber = 1; Type = 'System'; Size = 100MB }, [pscustomobject]@{ PartitionNumber = 2; Type = 'Reserved'; Size = 16MB }, [pscustomobject]@{ PartitionNumber = 3; Type = 'Basic'; Size = 59GB })
+    $script:VhdSize = 60GB; $script:Offline = $false; $script:Parts = $gpt; $script:Max = 99GB; $script:Steps = @(); $script:Out = @()
+    Expand-ALFSystemDisk 'F:\VMs\ADM1\adm1.vhdx' 100GB
+    if (($script:Steps -join ';') -ne "Resize-VHD $(100GB);Mount NoDriveLetter=True;Resize-Partition 7/3 $(99GB);Dismount" -or ($script:Out -join '|') -notmatch 'enlarged from 60 GB to 100 GB\|.*C: extended from 59\.0 GB to 99\.0 GB') { throw "A 60 GB copy must be enlarged to 100 GB and C: (the largest data partition) extended, then dismounted: $($script:Steps -join ';')" }
+    $script:VhdSize = 127GB; $script:Max = 126GB; $script:Steps = @(); $script:Out = @()
+    $script:Parts = @([pscustomobject]@{ PartitionNumber = 1; Type = 'IFS'; Size = 126GB })
+    Expand-ALFSystemDisk 'F:\VMs\ADM1\adm1.vhdx' 100GB
+    if (($script:Steps -join ';') -ne 'Mount NoDriveLetter=True;Dismount' -or ($script:Out -join '|') -notmatch 'already 127 GB\|.*C: is already 126\.0 GB') { throw 'A disk that is already big enough must not be resized or shrunk.' }
+    $script:VhdSize = 60GB; $script:Offline = $true; $script:Steps = @(); $script:Out = @()
+    $script:Parts = $gpt + @([pscustomobject]@{ PartitionNumber = 4; Type = 'Recovery'; Size = 700MB }); $script:Max = 59GB
+    Expand-ALFSystemDisk 'F:\VMs\ADM1\adm1.vhdx' 100GB
+    if (($script:Steps -join ';') -ne "Resize-VHD $(100GB);Mount NoDriveLetter=True;Online 7;Dismount" -or ($script:Out -join '|') -notmatch 'WARNING: C: stays 59\.0 GB: a partition after it blocks the extension') { throw 'A recovery partition after C: must give a warning instead of an error, and an offline disk is brought online first.' }
+    $script:Parts = @([pscustomobject]@{ PartitionNumber = 1; Type = 'Recovery'; Size = 1GB }); $script:Steps = @(); $script:Offline = $false
+    $failed = $false
+    try { Expand-ALFSystemDisk 'F:\VMs\ADM1\adm1.vhdx' 100GB } catch { $failed = $_.Exception.Message -match 'No Windows partition' }
+    if (-not $failed -or $script:Steps[-1] -ne 'Dismount') { throw 'Without a Windows partition the script stops, and the disk is still dismounted.' }
+}
+$passed += 4
 Write-Output "PASS: $passed creation/existing-VM action and switch extension checks; no Hyper-V changes."

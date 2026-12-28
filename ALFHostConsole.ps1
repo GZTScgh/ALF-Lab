@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.14   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # ALFHostConsole.ps1   -   2. ALF Lab Builder - Host Console
 # The Host Console: a window on the lab host (the Azure VM) that runs the host-side lab
 # steps for you, shows which ones are done, and downloads the two install images with
@@ -26,7 +26,7 @@
 #        It resumes after network drops and keeps going in the background.
 ##############################################################
 
-$ALFVersion = "2.2.13"
+$ALFVersion = "2.2.14"
 
 #Lab VM names - filled in by the Planning Console's "Roll out scripts"
 $DCName            = "ContosoDC1"
@@ -100,7 +100,7 @@ $Tasks = @(
         Text  = "Creates $DCName with {{DCVcpus}} vCPUs / {{DCMemoryGB}} GB static RAM from the evaluation VHDX with Hyper-V Time Synchronization disabled. Then connect to it, finish Windows setup and sign in once." }
     [pscustomobject]@{ Id = "Admin";    Kind = "Script";   Script = "04adm.Host-CreateAdminStationVM.ps1"; Args = ""; Needs = @("Disk", "ServerVhd", "Switches")
         Title = "Create the admin station VM"
-        Text  = "Creates $AdminStationName with {{AdminVcpus}} vCPUs / {{AdminMemoryGB}} GB static RAM from the evaluation VHDX with Hyper-V Time Synchronization disabled. Then connect to it, finish Windows setup and sign in once." }
+        Text  = "Creates $AdminStationName with {{AdminVcpus}} vCPUs / {{AdminMemoryGB}} GB static RAM and a 100 GB C: drive from the evaluation VHDX with Hyper-V Time Synchronization disabled. Then connect to it, finish Windows setup and sign in once." }
     [pscustomobject]@{ Id = "Copy";     Kind = "Script";   Script = "05.Host-CopyScriptsToVM.ps1"; Args = ""; Needs = @("DC", "Admin")
         Title = "Copy files into $DCName and $AdminStationName virtual machine folders"
         Text  = "$([char]0x2022) Confirm Hyper-V time sync disabled`n$([char]0x2022) Copy consoles and files into C:\ISO`n$([char]0x2022) Add ALF DC Console & ALF Admin Console shortcuts to all users' desktops" }

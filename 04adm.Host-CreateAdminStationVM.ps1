@@ -1,5 +1,5 @@
 ﻿##############################################################
-# Version: ALF Lab Builder 2.2.13   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
+# Version: ALF Lab Builder 2.2.14   (should match VERSION.txt - if this file was replaced on its own, check it is from the same release)
 # 04adm.Host-CreateAdminStationVM.ps1
 # Creates the admin station VM from the Server 2025 evaluation VHDX
 #
@@ -11,7 +11,7 @@
 #        against the cluster - the same way you'd manage a real Azure Local cluster from a
 #        management server, rather than signing in to the nodes themselves.
 #        We COPY the evaluation VHDX so the original in C:\ISO stays clean and can be
-#        reused. The disk's partition style decides the VM generation:
+#        reused, then enlarge the copy so C: is 100 GB. The disk's partition style decides the VM generation:
 #        GPT = Generation 2 (UEFI, Secure Boot), MBR = Generation 1.
 ##############################################################
 
@@ -25,9 +25,43 @@ $Budget = Test-ALFLabSizing $Sizing
 Assert-ALFGuestSizingHost $Sizing $Budget
 $Memory = [long]$Sizing.AdminMemoryGB * 1GB
 $vCPU = [int]$Sizing.AdminVcpus
+#C: size of the admin station. The copied evaluation VHDX is smaller, so the copy is enlarged before the VM starts
+#(room for the downloads of Admin Console steps 7-9, Windows Admin Center and updates).
+$SystemDiskSize = 100GB
 
 ####### End of variables ######################
 
+
+#Enlarges the copied disk to $Size and grows its Windows partition into the new space, before the VM first starts.
+#LEARN: Resize-VHD makes the virtual disk bigger, but the partition inside keeps its size until it is extended -
+#       like a bigger physical disk with the old partition on it. The copy is mounted on the host without a drive
+#       letter, the largest data partition (the Windows one, C: inside the VM) is resized to the most it can take,
+#       and the disk is dismounted again. A partition after C: (such as a recovery partition) would block this;
+#       the script then says so and the space can be added later in Disk Management.
+function Expand-ALFSystemDisk([string]$Path, [int64]$Size) {
+    $vhd = Get-VHD -Path $Path
+    if ($vhd.Size -lt $Size) {
+        Resize-VHD -Path $Path -SizeBytes $Size
+        Write-Host ("    Virtual disk enlarged from {0:N0} GB to {1:N0} GB" -f ($vhd.Size / 1GB), ($Size / 1GB))
+    }
+    else { Write-Host ("    Virtual disk is already {0:N0} GB" -f ($vhd.Size / 1GB)) }
+    $disk = Mount-VHD -Path $Path -NoDriveLetter -Passthru | Get-Disk
+    try {
+        if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+        $os = Get-Partition -DiskNumber $disk.Number | Where-Object { "$($_.Type)" -in 'Basic', 'IFS' } | Sort-Object Size -Descending | Select-Object -First 1
+        if (-not $os) { throw "No Windows partition found on $Path" }
+        $max = (Get-PartitionSupportedSize -DiskNumber $disk.Number -PartitionNumber $os.PartitionNumber).SizeMax
+        if ($max -gt $os.Size + 1MB) {
+            Resize-Partition -DiskNumber $disk.Number -PartitionNumber $os.PartitionNumber -Size $max
+            Write-Host ("    C: extended from {0:N1} GB to {1:N1} GB" -f ($os.Size / 1GB), ($max / 1GB))
+        }
+        elseif ($os.Size -lt $Size - 2GB) {
+            Write-Warning ("C: stays {0:N1} GB: a partition after it blocks the extension. In the VM, open Disk Management and extend C: (or remove the partition that follows it)." -f ($os.Size / 1GB))
+        }
+        else { Write-Host ("    C: is already {0:N1} GB" -f ($os.Size / 1GB)) }
+    }
+    finally { Dismount-VHD -Path $Path }
+}
 
 #Stop if this is the template (values not filled in by the Lab Builder yet)
 if ("$VMName" -match '\{\{') {
@@ -58,6 +92,10 @@ Write-Host "    $style -> Generation $Gen"
 Write-Host "  Copy evaluation VHDX to $VhdPath" -ForegroundColor Cyan
 New-Item -Path $DiskPath -ItemType Directory -Force | Out-Null
 Copy-Item -Path $SourceVhd -Destination $VhdPath
+
+#Give the admin station a bigger C: drive
+Write-Host "  Enlarge the system disk to $($SystemDiskSize / 1GB) GB" -ForegroundColor Cyan
+Expand-ALFSystemDisk $VhdPath $SystemDiskSize
 
 #Create the VM
 Write-Host "  Create the VM" -ForegroundColor Cyan
