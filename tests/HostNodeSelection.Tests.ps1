@@ -87,7 +87,10 @@ try {
     $panel = @($ui.panelTasks.Children)
     $banner = $panel[2].FindName('text')
     Assert ($panel.Count -eq 4 -and $panel[1].FindName('title').Text -eq 'Create the Azure Local node VMs' -and $panel[3].FindName('title').Text -eq 'Prepare the nodes' -and $banner -and -not $panel[2].FindName('run')) 'A guidance banner (no Run button) sits between step 9 and step 10.'
-    Assert ($banner.Text -ceq 'Once the node VMs are created, open the Hyper-V console of each node and complete the Azure Stack HCI OS installation. Set a password for the "Administrator" account that is long and complex - min 14 characters with complexity. Then proceed to the next step.') 'The step 9 banner has the exact guidance text.'
+    Assert ($banner.Text -ceq "Once the node VMs are created, open the console of each node with VM connect and complete the Azure Stack HCI OS installation steps.`nSet the `"Administrator`" account password - minimum 14 characters with complexity.`nThen proceed to next step.") 'The step 9 banner has the exact guidance text, on three lines.'
+    $banner.Measure([Windows.Size]::new(5000, [double]::PositiveInfinity)); $threeLines = $banner.DesiredSize.Height
+    $saved = $banner.Text; $banner.Text = 'one line'; $banner.Measure([Windows.Size]::new(5000, [double]::PositiveInfinity)); $oneLine = $banner.DesiredSize.Height; $banner.Text = $saved
+    Assert ($oneLine -gt 0 -and $threeLines -ge 2.5 * $oneLine) 'The banner shows its three lines as separate lines.'
     Assert ($panel[0].FindName('num').Text -eq '1' -and $panel[1].FindName('num').Text -eq '2' -and $panel[3].FindName('num').Text -eq '3') 'The banner does not take a step number.'
     $nodeRow = $script:Rows.Nodes
     Assert ($nodeRow.nodeCount.Items.Count -eq 15 -and [int]$nodeRow.nodeCount.SelectedItem -eq 2 -and $nodeRow.nodeBoxes.Count -eq 2 -and $nodeRow.nodeNamePanel.Children.Count -eq 2) 'Step 9 offers 2-16 nodes and starts with the applied pair.'

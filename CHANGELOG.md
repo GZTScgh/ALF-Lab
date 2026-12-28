@@ -2,12 +2,15 @@
 
 The version is shown at the top of the Lab Builder window, in `VERSION.txt` and in the zip file name
 (`ALF-LabBuilder-v<version>.zip`). Up to 2.1.13 it went up with every change; from 2.2.00 each version
-collects a set of changes and stays the same until the next version is started (now 2.2.15).
+collects a set of changes and stays the same until the next version is started (now 2.2.16).
 
 Versions use a two-digit last part: 2.1.01 to 2.1.09 (written 2.1.1 to 2.1.9 before this rule),
-then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.15. The bundled cluster identifier is always the four digits
-(2.1.11 is 2111, 2.2.15 is 2215). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
+then 2.1.10 to 2.1.13, then 2.2.00 to 2.2.16. The bundled cluster identifier is always the four digits
+(2.1.11 is 2111, 2.2.16 is 2216). The release first published as 2.2.0 (identifier 2200) is 2.1.10;
 it is a different release from 2.2.00.
+
+## 2.2.16
+- **Host Console banner between steps 9 and 10, new text on three lines:** *Once the node VMs are created, open the console of each node with VM connect and complete the Azure Stack HCI OS installation steps.* / *Set the "Administrator" account password - minimum 14 characters with complexity.* / *Then proceed to next step.*
 
 ## 2.2.15
 - **InternalSwitchNAT trunk mode.** Host Console step 5 (script 03) puts the host's adapter on the NAT switch in trunk mode with VLANs 0-750 allowed and native VLAN 0: `Set-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName "InternalSwitchNAT" -Trunk -AllowedVlanIdList "0-750" -NativeVlanId 0`. It runs right after the switch is created (or found), leaves the setting alone when it is already right, and the verify section shows the adapter's VLAN mode. The values are `$NATTrunkVlans` and `$NATNativeVlan` at the top of the script. On a host where step 5 already ran, running it again applies the trunk setting and skips everything else. The step 5 card mentions it. (The node VMs' adapters keep their own trunk setting, VLANs 0-1000, from scripts 10 and 11.)
